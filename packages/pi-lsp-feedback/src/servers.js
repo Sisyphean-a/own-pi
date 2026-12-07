@@ -39,7 +39,6 @@ export const BUILTIN_SERVERS = [
     commands: [bundledNodeServer("node_modules/typescript-language-server/lib/cli.mjs", ["--stdio"])],
     rootMarkers: NODE_ROOT_MARKERS,
     fallbackToWorkspace: false,
-    needsNodeTypes: true,
   },
   {
     id: "go",
@@ -206,26 +205,19 @@ export function findTypeScriptSdk(root, workspaceRoot) {
   return existsSync(bundledSdk) ? bundledSdk : undefined;
 }
 
-export function findNodeTypesRoot(filePath) {
-  // TypeScript 解析 node:fs 等内置模块类型时沿文件目录向上找 @types/node。
-  // 找不到说明该位置没有 Node 类型环境，缺环境下产生的 2307/7006 属噪音，应静默。
-  let current = path.resolve(path.dirname(filePath));
-  while (true) {
-    if (existsSync(path.join(current, "node_modules", "@types", "node"))) return current;
-    const parent = path.dirname(current);
-    if (parent === current) return undefined;
-    current = parent;
-  }
-}
-
 export function initializationOptions(server, root, workspaceRoot) {
+  // Rule: 普通 TS 文件也可能导入 Vue SFC，与 sidecar 共用项目 SDK 和 Vue 插件。
+  if (server.id === "typescript") return typeScriptServerOptions(root, workspaceRoot)?.initializationOptions;
   if (!server.needsTypeScriptSdk) return undefined;
   const tsdk = findTypeScriptSdk(root, workspaceRoot);
   return tsdk ? { typescript: { tsdk } } : undefined;
 }
 
 export function typescriptBridgeOptions(server, root, workspaceRoot) {
-  if (!server.typescriptBridge) return undefined;
+  return server.typescriptBridge ? typeScriptServerOptions(root, workspaceRoot) : undefined;
+}
+
+function typeScriptServerOptions(root, workspaceRoot) {
   const tsdk = findTypeScriptSdk(root, workspaceRoot);
   if (!tsdk) return undefined;
 

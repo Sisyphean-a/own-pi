@@ -74,6 +74,42 @@ test("bounds per-file state and evicts the least recently checked document", asy
   assert.equal(client.documents.has(secondUri), false);
 });
 
+test("preserves document URI casing across open, change, pull and close", async (t) => {
+  const client = await startClient({}, "fake", { maxTrackedDocuments: 1 });
+  t.after(() => client.close());
+  const filePath = path.join(client.root, "RemoteSend", "Entry.ts");
+  const expectedUri = pathToFileURL(filePath).href;
+  const notifications = [];
+  const requests = [];
+  const sendNotification = client.connection.sendNotification.bind(client.connection);
+  const sendRequest = client.connection.sendRequest.bind(client.connection);
+  client.connection.sendNotification = (method, params) => {
+    notifications.push({ method, params });
+    return sendNotification(method, params);
+  };
+  client.connection.sendRequest = (method, params, ...rest) => {
+    requests.push({ method, params });
+    return sendRequest(method, params, ...rest);
+  };
+
+  const broken = await client.checkDocument(filePath, "broken", "typescript");
+  assert.deepEqual(broken.diagnostics.map((diagnostic) => diagnostic.code), ["FAKE100"]);
+  const alias = process.platform === "win32" ? filePath.toLowerCase() : filePath;
+  const clean = await client.checkDocument(alias, "clean", "typescript");
+  assert.equal(clean.status, "confirmed");
+  assert.deepEqual(clean.diagnostics, []);
+  await client.checkDocument(path.join(client.root, "Other.ts"), "clean", "typescript");
+
+  for (const method of ["textDocument/didOpen", "textDocument/didChange", "textDocument/didClose"]) {
+    assert.equal(notifications.find((entry) => entry.method === method)?.params.textDocument.uri, expectedUri);
+  }
+  assert.deepEqual(
+    requests.filter((entry) => entry.method === "textDocument/diagnostic")
+      .slice(0, 2).map((entry) => entry.params.textDocument.uri),
+    [expectedUri, expectedUri],
+  );
+});
+
 test("cancels an in-flight diagnostic request", async (t) => {
   const previousDelay = process.env.FAKE_DIAGNOSTIC_DELAY_MS;
   process.env.FAKE_DIAGNOSTIC_DELAY_MS = "1000";
@@ -154,11 +190,17 @@ test("bridges Vue TypeScript requests before collecting diagnostics", async (t) 
   });
   t.after(() => client.close());
 
-  const outcome = await client.checkDocument(
-    path.join(client.root, "sample.vue"),
-    "broken semantic-broken",
-    "vue",
-  );
+  const filePath = path.join(client.root, "Frontend", "App.vue");
+  const bridgeRequests = [];
+  const sendRequest = client.bridgeClient.connection.sendRequest.bind(client.bridgeClient.connection);
+  client.bridgeClient.connection.sendRequest = (method, params, ...rest) => {
+    if (method === "workspace/executeCommand") bridgeRequests.push(params.arguments);
+    return sendRequest(method, params, ...rest);
+  };
+  const outcome = await client.checkDocument(filePath, "broken semantic-broken", "vue");
+
+  assert.equal(bridgeRequests.find(([command]) => command === "_vue:projectInfo")[1].file, filePath);
+  assert.equal(bridgeRequests.find(([command]) => command === "semanticDiagnosticsSync")[1].file, pathToFileURL(filePath).href);
 
   assert.equal(outcome.status, "confirmed");
   assert.deepEqual(
@@ -166,11 +208,7 @@ test("bridges Vue TypeScript requests before collecting diagnostics", async (t) 
     ["FAKE100", "FAKE200"],
   );
 
-  const warning = await client.checkDocument(
-    path.join(client.root, "sample.vue"),
-    "semantic-warning",
-    "vue",
-  );
+  const warning = await client.checkDocument(filePath, "semantic-warning", "vue");
   assert.equal(warning.status, "confirmed");
   assert.equal(warning.diagnostics[0].severity, 2);
 });
@@ -297,12 +335,16 @@ test("uses semantic diagnostics when TypeScript also advertises pull diagnostics
 
   const client = await startClient({}, "typescript");
   t.after(() => client.close());
-  const outcome = await client.checkDocument(
-    path.join(client.root, "sample.ts"),
-    "broken",
-    "typescript",
-  );
+  const filePath = path.join(client.root, "Frontend", "Entry.ts");
+  const requests = [];
+  const sendRequest = client.connection.sendRequest.bind(client.connection);
+  client.connection.sendRequest = (method, params, ...rest) => {
+    if (method === "workspace/executeCommand") requests.push(params);
+    return sendRequest(method, params, ...rest);
+  };
+  const outcome = await client.checkDocument(filePath, "broken", "typescript");
 
+  assert.equal(requests[0].arguments[1].file, pathToFileURL(filePath).href);
   assert.equal(outcome.status, "confirmed");
   assert.deepEqual(
     outcome.diagnostics.map((diagnostic) => diagnostic.code),

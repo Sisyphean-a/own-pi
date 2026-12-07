@@ -93,13 +93,14 @@ test("uses package-bundled Node LSP binaries without project dependencies", asyn
   assert.ok(sdk?.endsWith(path.join("node_modules", "typescript", "lib")));
 });
 
-test("reports diagnostics through the bundled TypeScript server", async (t) => {
+test("checks frontend TypeScript with Vue imports without @types/node", async (t) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "pi-lsp-bundled-typescript-"));
   const filePath = path.join(workspace, "sample.ts");
   await Promise.all([
     writeFile(path.join(workspace, "package.json"), "{}\n"),
-    writeFile(filePath, "const value: string = 1;\n"),
-    mkdir(nodeTypesDir(workspace), WITH_NODE_TYPES),
+    writeFile(path.join(workspace, "tsconfig.json"), JSON.stringify({ include: ["*.ts", "*.vue"] })),
+    writeFile(path.join(workspace, "App.vue"), "<template><div /></template>\n"),
+    writeFile(filePath, "import App from './App.vue';\nconst value: string = 1;\ndocument.title = value;\nvoid App;\n"),
   ]);
 
   const service = new DiagnosticService({ workspaceRoot: workspace });
@@ -311,7 +312,7 @@ test("installs gopls only for trusted projects when it is unavailable", async (t
   assert.match(untrustedOutcome.reason, /requires a trusted project/);
 });
 
-test("silences TypeScript checks when @types/node is not available", async (t) => {
+test("reports missing Node runtime types as diagnostics instead of disabling TypeScript", async (t) => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "pi-lsp-no-nodetypes-"));
   const filePath = path.join(workspace, "sample.ts");
   await Promise.all([
@@ -323,8 +324,8 @@ test("silences TypeScript checks when @types/node is not available", async (t) =
   t.after(() => service.close());
 
   const outcome = await service.checkFile(filePath);
-  assert.equal(outcome.status, "unavailable");
-  assert.match(outcome.reason, /@types\/node/);
+  assert.equal(outcome.status, "confirmed");
+  assert.ok(outcome.diagnostics.some((diagnostic) => diagnostic.code === 2307));
 });
 
 function withFakeServer() {

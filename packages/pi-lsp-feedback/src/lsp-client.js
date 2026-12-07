@@ -197,22 +197,24 @@ export class LspClient {
 
     const uri = normalizeDocumentUri(pathToFileURL(filePath).href);
     const document = this.documents.get(uri);
+    // Rule: 仅缓存键折叠大小写；协议 URI 保留首次打开时的路径，避免 gopls 错判工作区。
+    const documentUri = document?.uri ?? pathToFileURL(filePath).href;
     const version = ++this.nextDocumentVersion;
     this.evictedUris.delete(uri);
-    this.documents.set(uri, { version });
+    this.documents.set(uri, { version, uri: documentUri });
     this.touchDocument(uri);
 
     if (document) {
       this.connection.sendNotification("textDocument/didChange", {
-        textDocument: { uri, version },
+        textDocument: { uri: documentUri, version },
         contentChanges: [{ text }],
       });
     } else {
       this.connection.sendNotification("textDocument/didOpen", {
-        textDocument: { uri, languageId, version, text },
+        textDocument: { uri: documentUri, languageId, version, text },
       });
     }
-    return { uri, version };
+    return { uri: documentUri, version };
   }
 
   requestTypeScript(command, args, signal, timeoutMs = TYPESCRIPT_BRIDGE_TIMEOUT_MS) {
@@ -237,14 +239,14 @@ export class LspClient {
     }
 
     try {
-      bridge.syncDocument(filePath, text, languageId);
-      const uri = normalizeDocumentUri(pathToFileURL(filePath).href);
+      const { uri: documentUri } = bridge.syncDocument(filePath, text, languageId);
+      const uri = normalizeDocumentUri(documentUri);
       if (this.warmedBridgeDocuments.has(uri)) return;
 
       const response = await bridge.requestTypeScript(
         "_vue:projectInfo",
         {
-          file: normalizedFilePath(filePath),
+          file: fileURLToPath(documentUri),
           needFileNameList: false,
         },
         signal,
@@ -315,9 +317,9 @@ export class LspClient {
     if (this.bridgeClient) {
       await this.updateTypeScriptBridge(filePath, text, languageId, signal);
     }
-    const { version } = this.syncDocument(filePath, text, languageId);
+    const { uri: documentUri, version } = this.syncDocument(filePath, text, languageId);
     const typeScriptBridgeDiagnostics = this.bridgeClient
-      ? this.requestVueTypeScriptDiagnostics(uri, signal)
+      ? this.requestVueTypeScriptDiagnostics(documentUri, signal)
         .then((diagnostics) => ({ diagnostics }))
         .catch((error) => ({ error }))
       : undefined;
@@ -336,7 +338,7 @@ export class LspClient {
           "workspace/executeCommand",
           {
             command: "typescript.tsserverRequest",
-            arguments: ["semanticDiagnosticsSync", { file: uri }],
+            arguments: ["semanticDiagnosticsSync", { file: documentUri }],
           },
           TYPESCRIPT_DIAGNOSTIC_TIMEOUT_MS,
           signal,
@@ -371,7 +373,7 @@ export class LspClient {
       try {
         const result = await this.sendRequestWithDeadline(
           "textDocument/diagnostic",
-          { textDocument: { uri } },
+          { textDocument: { uri: documentUri } },
           DIAGNOSTIC_TIMEOUT_MS,
           signal,
           `${this.serverId} diagnostic pull timed out`,
@@ -574,13 +576,14 @@ export class LspClient {
     this.markEvicted(uri);
     this.warmedBridgeDocuments.delete(uri);
     this.bridgeClient?.evictDocument(uri);
-    if (this.documents.has(uri) && this.alive && this.connection) {
+    const document = this.documents.get(uri);
+    if (document && this.alive && this.connection) {
       try {
         this.connection.sendNotification("textDocument/didClose", {
-          textDocument: { uri },
+          textDocument: { uri: document.uri },
         });
       } catch {
-        // The server may already be closing; local state is still discarded.
+        // 服务器可能已经关闭，仍须清理本地状态。
       }
     }
     this.documents.delete(uri);
@@ -637,14 +640,6 @@ function normalizeDocumentUri(uri) {
     return pathToFileURL(process.platform === "win32" ? filePath.toLowerCase() : filePath).href;
   } catch {
     return uri;
-  }
-}
-
-function normalizedFilePath(filePath) {
-  try {
-    return fileURLToPath(normalizeDocumentUri(pathToFileURL(filePath).href));
-  } catch {
-    return filePath;
   }
 }
 
