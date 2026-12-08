@@ -22,6 +22,17 @@ function message(overrides: Record<string, unknown> = {}): Record<string, unknow
   return { role: "assistant", model: "gpt-5.3-codex", provider: "custom", timestamp: Date.now(), durationMs: 50, stopReason: "stop", usage: { input: 100, cacheRead: 500, cacheWrite: 0, output: 30, totalTokens: 630, reasoning: 20 }, ...overrides };
 }
 const record = (overrides: Record<string, unknown> = {}): UsageRecord => makeRecord(message(overrides))!;
+function reportNode(): any {
+  let text = "";
+  return {
+    value: "", children: [] as any[], onclick: undefined as any,
+    get textContent() { return text + this.children.map((child: any) => typeof child === "string" ? child : child.textContent).join(""); },
+    set textContent(value: string) { text = value; this.children = []; },
+    append(...nodes: any[]) { this.children.push(...nodes); },
+    replaceChildren() { text = ""; this.children = []; },
+    setAttribute() {}, addEventListener() {},
+  };
+}
 
 test("模型按官方价匹配，厂商金额不参与；缓存与推理不重复", () => {
   const a = record({ provider: "vendor-a" }), b = record({ provider: "vendor-b" });
@@ -102,7 +113,7 @@ test("HTML 是可执行离线快照，用户模型名不能注入脚本", async 
   const data = html.match(/id="data">([\s\S]*?)<\/script>/)![1]!; assert.equal(JSON.parse(data).details.length, 1);
   const script = html.match(/<script>\n([\s\S]*?)<\/script>/)![1]!;
   const nodes = new Map<string, any>();
-  const node = () => ({ textContent: "", value: "", children: [] as any[], append(...n: any[]) { this.children.push(...n); }, replaceChildren() { this.children = []; }, addEventListener() {}, onclick: undefined as any });
+  const node = reportNode;
   const document = { getElementById(id: string) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }, createElement: node };
   document.getElementById("data").textContent = data;
   vm.runInNewContext(script, { document, Intl, Date, Map, Set, Number, String });
@@ -128,7 +139,7 @@ test("命令与离线报表统一按万/百万显示，原始计数、费用和�
   assert.equal(snapshot.details.find((r: UsageRecord) => r.id === priced.id).cost, priced.cost);
   assert.equal(snapshot.details.find((r: UsageRecord) => r.id === priced.id).counts.cacheRead, 1000000);
   const nodes = new Map<string, any>();
-  const node = () => ({ textContent: "", value: "", children: [] as any[], append(...n: any[]) { this.children.push(...n); }, replaceChildren() { this.children = []; }, addEventListener() {} });
+  const node = reportNode;
   const document = { getElementById(id: string) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }, createElement: node };
   document.getElementById("data").textContent = data;
   vm.runInNewContext(html.match(/<script>\n([\s\S]*?)<\/script>/)![1]!, { document, Intl, Date, Map, Set, Number, String });
@@ -166,7 +177,7 @@ test("命中率按已知输入 token 加权，失败无用量与部分缺项不�
   assert.match(text, /zero-input · 1 条\n[^\n]*命中率 —/);
 
   const html = await readFile(file, "utf8"), nodes = new Map<string, any>();
-  const node = () => ({ textContent: "", value: "", children: [] as any[], append(...n: any[]) { this.children.push(...n); }, replaceChildren() { this.children = []; }, addEventListener() {} });
+  const node = reportNode;
   const document = { getElementById(id: string) { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }, createElement: node };
   document.getElementById("data").textContent = html.match(/id="data">([\s\S]*?)<\/script>/)![1]!;
   const script = html.match(/<script>\n([\s\S]*?)<\/script>/)![1]!;
@@ -174,7 +185,7 @@ test("命中率按已知输入 token 加权，失败无用量与部分缺项不�
   assert.match(document.getElementById("totals").textContent, /整体命中率 33\.3%（仅已知输入）/);
   const cells = (model: string) => document.getElementById("summary").children.find((r: any) => r.children[0].textContent === model).children.map((c: any) => c.textContent);
   assert.equal(cells("gpt-5.3-codex")[5], "90.0%（仅已知输入）");
-  assert.equal(cells("only-failed")[2], "未知"); assert.equal(cells("only-failed")[6], "未知");
+  assert.equal(cells("only-failed")[2], "未知"); assert.match(cells("only-failed")[6], /^未知/);
   assert.equal(cells("no-output")[2], "0"); assert.equal(cells("no-output")[4], "未知");
   document.getElementById("model").value = "deepseek-flash";
   vm.runInNewContext(script, { document, Intl, Date, Map, Set, Number, String });
