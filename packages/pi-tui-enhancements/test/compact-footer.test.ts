@@ -146,6 +146,23 @@ test("includes usage reported by tool results", () => {
   assert.match(lines[0], /↑8\.0k ↓1\.0k/);
 });
 
+test("includes usage entries written by extensions or cache warming", () => {
+  const footer = fixture(new Map(), {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+  }, [{
+    type: "usage",
+    kind: "observational-memory",
+    model: "gpt-6.3-astra",
+    usage: { input: 4_000, output: 500, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+  }]);
+
+  const lines = footer.render(180);
+
+  assert.match(lines[0], /↑4\.0k ↓500/);
+});
+
 test("reuses usage on redraw but refreshes on append, branch switch and session replacement", () => {
   const first = { type: "message", message: { role: "assistant", usage: { input: 100 } } };
   let entries: unknown[] = [first];

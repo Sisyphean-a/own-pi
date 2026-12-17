@@ -20,6 +20,7 @@ export interface FullscreenScrollOptions {
 }
 
 type RuntimeWheelHandler = (event: unknown) => unknown;
+export type PiWheelScrollLines = number | "auto";
 
 type RuntimeTuiPrototype = {
   routeWheel?: RuntimeWheelHandler;
@@ -28,15 +29,27 @@ type RuntimeTuiPrototype = {
 type RuntimeTui = {
   mode?: unknown;
   wheelScrollLines?: unknown;
+  setWheelScrollLines?: (lines: PiWheelScrollLines) => void;
   __proto__?: RuntimeTuiPrototype;
 };
 
 type WheelPatchState = {
+  kind: "legacy";
   original: RuntimeWheelHandler;
   wrapped: RuntimeWheelHandler;
   enabled: boolean;
   wheelScrollLines: number;
 };
+
+type MethodPatchState = {
+  kind: "method";
+  apply: (lines: PiWheelScrollLines) => void;
+  enabled: boolean;
+  wheelScrollLines: number;
+  nativeLines: PiWheelScrollLines;
+};
+
+type FullscreenPatchState = WheelPatchState | MethodPatchState;
 
 const PATCH_KEY = Symbol.for("pi-optimization.fullscreen-scroll.patch");
 
@@ -61,8 +74,8 @@ function normalizeWheelScrollLines(value: unknown, fallback: number): number {
     : fallback;
 }
 
-function getPatchState(prototype: RuntimeTuiPrototype): WheelPatchState | undefined {
-  return (prototype as Record<PropertyKey, unknown>)[PATCH_KEY] as WheelPatchState | undefined;
+function getPatchState(prototype: RuntimeTuiPrototype): FullscreenPatchState | undefined {
+  return (prototype as Record<PropertyKey, unknown>)[PATCH_KEY] as FullscreenPatchState | undefined;
 }
 
 function getRuntimePrototype(tui: unknown): RuntimeTuiPrototype | undefined {
@@ -79,37 +92,82 @@ function updatePatchState(
   config: FullscreenScrollConfig,
 ): boolean {
   const state = getPatchState(prototype);
-  if (!state) return false;
+  if (!state || state.kind !== "legacy") return false;
 
   state.enabled = config.enabled;
   state.wheelScrollLines = config.wheelScrollLines;
   return true;
 }
 
+function readNativeWheelScrollLines(settingsFile = SETTINGS_FILE): PiWheelScrollLines {
+  try {
+    const raw = JSON.parse(readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
+    const value = raw?.fullscreenWheelScrollLines;
+    if (value === "auto") return "auto";
+    if (typeof value === "number" && Number.isFinite(value) && value >= 1) return value;
+  } catch {
+    // 设置文件不存在或无效时沿用 Pi 默认行为。
+  }
+  return "auto";
+}
+
 /**
  * 不改变普通 TUI，只调整 Pi 的 fullscreen 滚轮处理。
  *
- * Failure：ExtensionAPI 没有公开 wheelScrollLines；只有检测到预期运行时 seam
- * 才临时打补丁，Pi 版本不兼容时保持空操作。
+ * Failure：优先使用 Pi 的 setWheelScrollLines seam；旧运行时只存在
+ * wheelScrollLines 字段时才回退 routeWheel 补丁，均不兼容时空操作。
  */
 export function patchFullscreenTui(
   tui: unknown,
   config: FullscreenScrollConfig,
+  nativeLines: PiWheelScrollLines = "auto",
 ): boolean {
   if (!tui || typeof tui !== "object") return false;
 
   const runtime = tui as RuntimeTui;
-  if (runtime.mode !== "fullscreen" || typeof runtime.wheelScrollLines !== "number") {
-    return false;
-  }
+  if (runtime.mode !== "fullscreen") return false;
 
   const prototype = getRuntimePrototype(runtime);
-  const routeWheel = prototype?.routeWheel;
-  if (!prototype || typeof routeWheel !== "function") return false;
+  if (!prototype) return false;
 
+  if (typeof runtime.setWheelScrollLines === "function") {
+    const previous = getPatchState(prototype);
+    if (previous && previous.kind !== "method") return false;
+    const state: MethodPatchState = previous ?? {
+      kind: "method",
+      apply: () => {},
+      enabled: config.enabled,
+      wheelScrollLines: config.wheelScrollLines,
+      nativeLines,
+    };
+    state.enabled = config.enabled;
+    state.wheelScrollLines = config.wheelScrollLines;
+    state.nativeLines = nativeLines;
+    state.apply = (lines) => runtime.setWheelScrollLines?.(lines);
+    try {
+      state.apply(config.enabled ? config.wheelScrollLines : nativeLines);
+      if (!previous) {
+        Object.defineProperty(prototype, PATCH_KEY, {
+          configurable: true,
+          enumerable: false,
+          value: state,
+          writable: false,
+        });
+      }
+      return true;
+    } catch {
+      if (!previous) delete (prototype as Record<PropertyKey, unknown>)[PATCH_KEY];
+      return false;
+    }
+  }
+
+  const routeWheel = prototype.routeWheel;
+  if (typeof runtime.wheelScrollLines !== "number" || typeof routeWheel !== "function") return false;
   if (updatePatchState(prototype, config)) return true;
+  if (getPatchState(prototype)) return false;
 
   const state: WheelPatchState = {
+    kind: "legacy",
     original: routeWheel,
     wrapped: routeWheel,
     enabled: config.enabled,
@@ -151,7 +209,9 @@ export function restoreFullscreenTuiPatch(tui: unknown): boolean {
   if (!state) return false;
 
   try {
-    if (prototype.routeWheel === state.wrapped) {
+    if (state.kind === "method") {
+      state.apply(state.nativeLines);
+    } else if (prototype.routeWheel === state.wrapped) {
       prototype.routeWheel = state.original;
     }
     delete (prototype as Record<PropertyKey, unknown>)[PATCH_KEY];
@@ -226,6 +286,7 @@ function applyFullscreenScrollWidget(
   ctx: ExtensionContext,
   config: FullscreenScrollConfig,
   patchedPrototype: { value?: RuntimeTuiPrototype },
+  nativeLines: PiWheelScrollLines,
 ): boolean {
   if (ctx.mode !== "tui" || !ctx.hasUI || typeof ctx.ui?.setWidget !== "function") {
     return false;
@@ -239,7 +300,7 @@ function applyFullscreenScrollWidget(
       if (prototype) {
         updatePatchState(prototype, config);
       }
-      if (patchFullscreenTui(runtime, config)) {
+      if (patchFullscreenTui(runtime, config, nativeLines)) {
         patchedPrototype.value = prototype;
         applied = true;
       }
@@ -267,7 +328,7 @@ export function installFullscreenScroll(
   const readConfig = (): FullscreenScrollConfig =>
     readFullscreenScrollConfig(settingsFile, options);
   const apply = (ctx: ExtensionContext): boolean =>
-    applyFullscreenScrollWidget(ctx, readConfig(), patchedPrototype);
+    applyFullscreenScrollWidget(ctx, readConfig(), patchedPrototype, readNativeWheelScrollLines(settingsFile));
 
   pi.on("session_start", (_event, ctx) => {
     apply(ctx);
@@ -279,7 +340,8 @@ export function installFullscreenScroll(
       const state = getPatchState(prototype);
       if (state) {
         try {
-          if (prototype.routeWheel === state.wrapped) prototype.routeWheel = state.original;
+          if (state.kind === "method") state.apply(state.nativeLines);
+          else if (prototype.routeWheel === state.wrapped) prototype.routeWheel = state.original;
           delete (prototype as Record<PropertyKey, unknown>)[PATCH_KEY];
         } catch {
           // 渲染器可能已在关闭过程中销毁，不能阻塞 Pi 清理。

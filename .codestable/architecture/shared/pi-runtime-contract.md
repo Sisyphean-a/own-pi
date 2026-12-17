@@ -4,7 +4,7 @@
 
 ## 编译与验证基线
 
-- 当前基线是 Pi `1.6.0`。对 Pi 核心包（`@earendil-works/pi-coding-agent`、`@earendil-works/pi-ai`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-tui`）只声明 `*` peer dependency，不打包、不在运行时固定版本；开发依赖固定到当前基线，用于类型检查与测试。
+- 当前基线是 Pi `1.10.0`。对 Pi 核心包（`@earendil-works/pi-coding-agent`、`@earendil-works/pi-ai`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-tui`）只声明 `*` peer dependency，不打包、不在运行时固定版本；开发依赖固定到当前基线，用于类型检查与测试。
 - `pi-observational-memory`、`pi-optimization`、`pi-token-stats`、`pi-tui-enhancements` 提供 `npm run typecheck`（`tsc --noEmit`）与 `npm run check`（类型检查加测试）；提升 Pi 基线时必须先让两者通过。`pi-lsp-feedback` 是纯 JavaScript 包，没有类型检查入口。
 
 ## 内部 agent loop 上下文
@@ -20,10 +20,12 @@
 - 会话在 run 开始期间即视为忙碌：`before_agent_start` 内 `ctx.isIdle()` 为 false，`pi.sendMessage()` 排入正在开始的运行，忙碌时的 `pi.sendUserMessage()` 必须给 `deliverAs`。
 - `turn_end` 与 `agent_before_settle` 是可返回 `{ entries, continue }` 的边界事件；`agent_settled` 只通知，其处理器请求的延迟运行会在所有处理器结束后才开始。
 - `SessionEntry` 联合包含 `context_edit`（`replacement: null` 表示从模型上下文省略目标条目）；读取 `sessionManager.getBranch()` 的消费者按未知类型跳过（`pi-tui-enhancements` 的上下文视图只统计 `message` 条目）。
+- Pi 1.8 起扩展可用 `pi.appendUsage()` 把消息之外的模型用量写成会话 `usage` 条目，供 Pi 原生 footer、会话统计和导出计入；`pi-observational-memory` 等后台调用在能力存在时优先写入该条目，仅在旧运行时回退 `pi:model-usage:v1` 事件，统计消费者不得重复计数。读取会话条目的用量展示把 `usage` 条目与 `message`/`compaction`/`branch_summary` 同等累计。
 
 ## 类型边界
 
 - Pi 1.6 的组件 `render()` 返回只读数组；不能原地修改缓存的渲染结果，需要修改时先复制。
+- fullscreen TUI 的滚轮行数通过 `TuiAltScreen.setWheelScrollLines()` 设置（参数为行数或 `"auto"`），不再依赖公开的 `wheelScrollLines` 实例字段；`pi-optimization` 的滚轮补丁必须走该 seam。
 
 - TypeBox 的 `Type`、`Static`、`TSchema` 从 `typebox` 导入；Pi 1.5 的 `pi-ai` 不再原生导出它们，扩展加载器的兼容导出不适用于原生 Node 测试或独立类型检查。
 
@@ -34,4 +36,6 @@
 
 - 归档的顾问循环系统消息构造与回合上限：`old-packages/pi-advisor/src/advisor-runner.ts`。
 - 观察式记忆三类 worker 的上下文构造与回合上限：`packages/pi-observational-memory/src/agents/agent-context.ts`、`src/agents/observer/agent.ts`、`src/agents/reflector/agent.ts`、`src/agents/dropper/agent.ts`。
+- 后台用量通知与回退：`packages/pi-observational-memory/src/agents/model-usage.ts`、`packages/pi-tui-enhancements/src/model-usage.ts`、`packages/pi-token-stats/src/record.ts`。
+- fullscreen 滚轮兼容：`packages/pi-optimization/src/fullscreen-scroll.ts`。
 - 编译与验证入口：各包 `package.json` 的 `typecheck`/`check` 脚本与 `tsconfig.json`。

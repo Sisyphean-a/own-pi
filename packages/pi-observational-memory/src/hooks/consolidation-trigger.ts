@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { publishUsage } from "../agents/model-usage.js";
+import { publishUsage, type AppendUsage } from "../agents/model-usage.js";
 import { runDropper } from "../agents/dropper/agent.js";
 import { observationPoolMetrics } from "../agents/dropper/pool.js";
 import { observerChunkBudget, runObserver } from "../agents/observer/agent.js";
@@ -28,6 +28,10 @@ import {
 } from "../session-ledger/index.js";
 
 type ResolvedModel = Extract<ResolveResult, { ok: true }>;
+
+function createUsageAppender(pi: ExtensionAPI): AppendUsage | undefined {
+	return typeof pi.appendUsage === "function" ? (record) => pi.appendUsage(record) : undefined;
+}
 
 type ConsolidationCtx = {
 	/** 启动时的会话代次；代次变化后 ctx/pi 已失效，后台任务必须立即退出。 */
@@ -302,7 +306,7 @@ async function runObserverStage(
 	if (shouldNotifyWorker(runtime, ctx)) ctx.ui?.notify(`观察式记忆：观察器正在处理约 ${chunk.estimatedTokens.toLocaleString()} token 的分块`, "info");
 	debugLog("observer.start", { sourceEntryIds: chunk.sourceEntryIds, startSourceOffset: cursor.startOffset, chunkTokens: chunk.estimatedTokens });
 	const result = await runObserver({
-		onUsage: (message) => { try { publishUsage(pi.events, message); } catch (error) { recordDiagnosticError("usage.publish_error", error); } },
+		onUsage: (message) => { try { publishUsage(pi.events, message, createUsageAppender(pi), { kind: "observational-memory", note: "observer" }); } catch (error) { recordDiagnosticError("usage.publish_error", error); } },
 		model: resolved.model as any, apiKey: resolved.apiKey, headers: resolved.headers, env: resolved.env,
 		priorReflections, priorObservations, chunk: chunk.text, allowedSourceEntryIds: chunk.sourceEntryIds,
 		sourceOffset: cursor.startOffset, thinkingLevel: runtime.config.model?.thinking ?? "low", signal: ctx.signal,
@@ -343,7 +347,7 @@ async function runReflectorStage(
 	debugLog("reflector.start", { observations: folded.activeObservations.length, reflections: folded.reflections.length, pressure });
 	pi.appendEntry(OM_WORKER_ATTEMPTED, { stage: "reflector" });
 	const result = await runReflector({
-		onUsage: (message) => { try { publishUsage(pi.events, message); } catch (error) { recordDiagnosticError("usage.publish_error", error); } },
+		onUsage: (message) => { try { publishUsage(pi.events, message, createUsageAppender(pi), { kind: "observational-memory", note: "reflector" }); } catch (error) { recordDiagnosticError("usage.publish_error", error); } },
 		model: resolved.model as any, apiKey: resolved.apiKey, headers: resolved.headers, env: resolved.env,
 		reflections: folded.reflections, observations: folded.activeObservations,
 		thinkingLevel: runtime.config.model?.thinking ?? "low", signal: ctx.signal,
@@ -378,7 +382,7 @@ async function runDropperStage(
 	debugLog("dropper.start", metrics);
 	pi.appendEntry(OM_WORKER_ATTEMPTED, { stage: "dropper" });
 	const drops = await runDropper({
-		onUsage: (message) => { try { publishUsage(pi.events, message); } catch (error) { recordDiagnosticError("usage.publish_error", error); } },
+		onUsage: (message) => { try { publishUsage(pi.events, message, createUsageAppender(pi), { kind: "observational-memory", note: "dropper" }); } catch (error) { recordDiagnosticError("usage.publish_error", error); } },
 		model: resolved.model as any, apiKey: resolved.apiKey, headers: resolved.headers, env: resolved.env,
 		reflections: folded.reflections, observations: folded.activeObservations, targetTokens: runtime.config.observationsPoolTargetTokens,
 		thinkingLevel: runtime.config.model?.thinking ?? "low", signal: ctx.signal,

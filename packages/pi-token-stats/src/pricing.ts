@@ -1,6 +1,6 @@
 export type Rates = { input: number; output: number; cacheRead: number | null; cacheWrite: number | null; cacheWrite1h: number | null };
 export type Price = { version: string; currency: "USD"; source: string; basis: string; rates: Rates };
-export const PRICE_VERSION = "2026-10-12.standard.v1";
+export const PRICE_VERSION = "2026-12-11.standard.v1";
 const OPENAI = "https://developers.openai.com/api/docs/pricing/";
 const CLAUDE = "https://platform.claude.com/docs/en/about-claude/pricing";
 const DEEPSEEK = "https://api-docs.deepseek.com/quick_start/pricing";
@@ -28,6 +28,7 @@ for (const [model, input, cache, output] of [
 ] as const) table.set(model, { source: OPENAI, rates: rates(input, cache, output), threshold: 272_000, long: rates(input * 2, cache === null ? null : cache * 2, output * 1.5) });
 for (const [model, input, cache, output] of [
   ["gpt-6-astra", 10, 1, 50], ["gpt-6.1-sol", 2, .1, 10], ["gpt-6-luna", .1, .01, .5],
+  ["gpt-6.2-sol", 2, .1, 10], ["gpt-6.2-astra", 8, .4, 40], ["gpt-6.3-astra", 8, .4, 40],
   ["gpt-6-sol", 2, .2, 10], ["gpt-5.6-sol", 4, .4, 20], ["gpt-5.6-terra", 2, .2, 12], ["gpt-5.6-luna", .2, .02, 1.2],
 ] as const) table.set(model, { source: OPENAI, rates: rates(input, cache, output, input * 1.25), threshold: 272_000, long: rates(input * 2, cache * 2, output * 1.5, input * 2.5) });
 for (const [model, input, cache, output] of [

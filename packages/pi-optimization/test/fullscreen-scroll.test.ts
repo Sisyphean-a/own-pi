@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -17,6 +17,19 @@ type Handler = (event: any, ctx: any) => unknown;
 
 class FakeFullscreenTui {
   mode = "fullscreen";
+  lines: number | "auto" = "auto";
+
+  setWheelScrollLines(lines: number | "auto"): void {
+    this.lines = lines;
+  }
+
+  routeWheel(): number | "auto" {
+    return this.lines;
+  }
+}
+
+class LegacyFullscreenTui {
+  mode = "fullscreen";
   wheelScrollLines = 1;
 
   routeWheel(): number {
@@ -31,6 +44,7 @@ class FakeRegularTui {
 function proxyTui<T extends object>(tui: T): T {
   return new Proxy({}, {
     get: (_target, property) => Reflect.get(tui, property, tui),
+    set: (_target, property, value) => Reflect.set(tui, property, value, tui),
   }) as T;
 }
 
@@ -69,23 +83,33 @@ function createFakePi(tui: object) {
   return pi;
 }
 
-test("patches fullscreen wheel handling through the stable TUI proxy", () => {
+test("configures fullscreen wheel handling through Pi's setWheelScrollLines seam", () => {
   const tui = new FakeFullscreenTui();
+  const proxy = proxyTui(tui);
+
+  assert.equal(patchFullscreenTui(proxy, { enabled: true, wheelScrollLines: 4 }, 2), true);
+  assert.equal(tui.routeWheel(), 4);
+
+  assert.equal(patchFullscreenTui(proxy, { enabled: true, wheelScrollLines: 7 }, 2), true);
+  assert.equal(tui.routeWheel(), 7);
+  assert.equal(new FakeFullscreenTui().routeWheel(), "auto");
+
+  assert.equal(patchFullscreenTui(proxy, { enabled: false, wheelScrollLines: 7 }, 2), true);
+  assert.equal(tui.routeWheel(), 2);
+  assert.equal(restoreFullscreenTuiPatch(proxy), true);
+  assert.equal(tui.routeWheel(), 2);
+});
+
+test("keeps the legacy wheelScrollLines fallback for old runtimes", () => {
+  const tui = new LegacyFullscreenTui();
   const proxy = proxyTui(tui);
 
   assert.equal(patchFullscreenTui(proxy, { enabled: true, wheelScrollLines: 4 }), true);
   assert.equal(tui.routeWheel(), 4);
   assert.equal(tui.wheelScrollLines, 1);
-
-  assert.equal(patchFullscreenTui(proxy, { enabled: true, wheelScrollLines: 7 }), true);
-  assert.equal(tui.routeWheel(), 7);
-  assert.equal(new FakeFullscreenTui().routeWheel(), 7);
-
-  assert.equal(patchFullscreenTui(proxy, { enabled: false, wheelScrollLines: 7 }), true);
+  assert.equal(patchFullscreenTui(proxy, { enabled: false, wheelScrollLines: 4 }), true);
   assert.equal(tui.routeWheel(), 1);
   assert.equal(restoreFullscreenTuiPatch(proxy), true);
-  assert.equal(tui.routeWheel(), 1);
-  assert.equal(new FakeFullscreenTui().routeWheel(), 1);
 });
 
 test("leaves regular and incompatible TUI instances untouched", () => {
@@ -97,7 +121,7 @@ test("leaves regular and incompatible TUI instances untouched", () => {
     false,
   );
   assert.equal(
-    patchFullscreenTui(proxyTui({ mode: "fullscreen", wheelScrollLines: 1 }), {
+    patchFullscreenTui(proxyTui({ mode: "fullscreen" }), {
       enabled: true,
       wheelScrollLines: 3,
     }),
@@ -119,19 +143,25 @@ test("reads and writes fullscreen scroll settings without dropping other setting
     settingsFile,
     { defaultEnabled: true },
   );
+  await writeFile(settingsFile, JSON.stringify({
+    ...JSON.parse(await readFile(settingsFile, "utf8")),
+    fullscreenWheelScrollLines: 6,
+  }));
   await writeFullscreenScrollConfig({ wheelScrollLines: 7 }, settingsFile, { defaultEnabled: true });
 
   const settings = JSON.parse(await readFile(settingsFile, "utf8"));
   assert.deepEqual(settings[CONFIG_KEY], { enabled: false, wheelScrollLines: 7 });
+  assert.equal(settings.fullscreenWheelScrollLines, 6);
   assert.deepEqual(
     readFullscreenScrollConfig(settingsFile, { defaultEnabled: true }),
     { enabled: false, wheelScrollLines: 7 },
   );
 });
 
-test("installs the feature, applies changes immediately, and restores on shutdown", async () => {
+test("installs the feature, applies changes immediately, and restores Pi's setting on shutdown", async () => {
   const settingsDir = await mkdtemp(join(tmpdir(), "pi-fullscreen-scroll-"));
   const settingsFile = join(settingsDir, "settings.json");
+  await writeFile(settingsFile, JSON.stringify({ fullscreenWheelScrollLines: 2 }));
   const tui = new FakeFullscreenTui();
   const pi = createFakePi(tui);
   installFullscreenScroll(pi as never, { settingsFile, defaultEnabled: true });
@@ -143,9 +173,12 @@ test("installs the feature, applies changes immediately, and restores on shutdow
   assert.equal(tui.routeWheel(), 5);
 
   await pi.command("fullscreen-scroll")!.handler("off", pi.context);
-  assert.equal(tui.routeWheel(), 1);
+  assert.equal(tui.routeWheel(), 2);
   assert.match(pi.notifications.at(-1) ?? "", /停用/);
 
+  await pi.command("fullscreen-scroll")!.handler("on", pi.context);
+  assert.equal(tui.routeWheel(), 5);
+
   await pi.emit("session_shutdown", {}, pi.context);
-  assert.equal(tui.routeWheel(), 1);
+  assert.equal(tui.routeWheel(), 2);
 });

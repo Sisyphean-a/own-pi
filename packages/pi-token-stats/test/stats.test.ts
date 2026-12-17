@@ -51,6 +51,14 @@ test("现役生产者的协议不泄漏正文、费用或认证，消费者失�
     assert.equal(payload.usage.input, 1); assert.ok(!JSON.stringify(payload).includes("PRIVATE")); assert.ok(!JSON.stringify(payload).includes("cost"));
     assert.doesNotThrow(() => publish({ emit: () => { throw new Error("optional consumer"); } }, message()));
     assert.doesNotThrow(() => publish(undefined, message()));
+    let appended: any, emitted = false;
+    publish({ emit: () => { emitted = true; } }, message(), (entry) => { appended = entry; }, { kind: "test" });
+    assert.equal(emitted, false);
+    assert.equal(appended.kind, "test");
+    assert.equal(appended.usage.input, 100);
+    let fallback = false;
+    publish({ emit: () => { fallback = true; } }, message(), () => { throw new Error("stale"); });
+    assert.equal(fallback, true);
   }
 });
 test("未知、缺项、失败和长上下文不会伪装免费", () => {
@@ -62,6 +70,8 @@ test("未知、缺项、失败和长上下文不会伪装免费", () => {
   assert.equal(record({ usage: { output: 9 } }).counts.input, null);
   assert.equal(record({ model: "gpt-5.4", usage: { input: 272001, cacheRead: 0, cacheWrite: 0, output: 0 } }).price!.rates.input, 5);
   assert.equal(record({ model: "claude-haiku-5-5", usage: { input: 100001, cacheRead: 0, cacheWrite: 0, output: 0 } }).price!.rates.input, .5);
+  assert.equal(record({ model: "gpt-6.3-astra", usage: { input: 272001, cacheRead: 0, cacheWrite: 0, output: 0 } }).price!.rates.input, 16);
+  assert.equal(record({ model: "gpt-6.2-sol", usage: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 } }).price!.rates.output, 10);
   const summary = recordFromEntry({ type: "compaction", id: "summary-id", timestamp: new Date().toISOString(), usage: { input: 20, cacheRead: 10, cacheWrite: 0, output: 5 } })!;
   assert.equal(summary.model, "未知模型"); assert.equal(summary.startedAt, null); assert.equal(summary.durationMs, null); assert.equal(summary.cost, null);
 });

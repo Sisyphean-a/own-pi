@@ -25,7 +25,7 @@
 - `Runtime` 在首次使用时加载配置；模型认证判定不得比 Pi 自身的门禁更严格。
 - `src/diagnostic-boundary.ts` 统一包装事件、命令和工具执行，保留同步返回、原始异常及 Promise 语义；`src/agents/worker-diagnostics.ts` 只观测 worker，不接管循环或提交。`src/debug-log.ts` 按会话文件写入、轮转并按运行/worker 作用域关联同一异常的诊断编号。
 
-- 请求完成处可选发布轻量用量通知；只发送计数、隔离消费者/旧上下文错误，不改变模型结果。协议唯一依据见 [pi-token-stats 可选计量协议](pi-token-stats.md#可选计量协议)，本包不拥有统计或定价规则。
+- 请求完成处可选记录后台用量：能力存在时优先调用 `pi.appendUsage()` 写入当前会话，旧运行时或失效上下文回退轻量用量通知；隔离消费者/旧上下文错误，不改变模型结果。协议唯一依据见 [pi-token-stats 可选计量协议](pi-token-stats.md#可选计量协议)，本包不拥有统计或定价规则。
 - 后台 worker 固定单次模型响应，`src/agents/stream-errors.ts` 保留真实流错误，不再包含自动整轮重试。尝试记录在调用前提交；暂停、周期次数和手动恢复的唯一规则见领域上下文。观察请求的可复用记忆前缀与末尾时间由 `observerUserText()` 统一构造，输入预算和实际调用消费同一文本结构。
 
 ## 代码锚点

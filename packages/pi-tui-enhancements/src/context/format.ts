@@ -11,7 +11,7 @@ type AgentMessage = SessionContext["messages"][number];
 type AssistantMessage = Extract<AgentMessage, { role: "assistant" }>;
 type ToolCallBlock = Extract<AssistantMessage["content"][number], { type: "toolCall" }>;
 type MessageContent = Extract<AgentMessage, { content: unknown }>["content"];
-type ToolDefView = Pick<ToolInfo, "name"> & { description?: string; parameters?: unknown };
+type ToolDefView = Pick<ToolInfo, "name"> & { description?: string; parameters?: unknown; outputSchema?: unknown };
 
 export type TokenBreakdownDeps = {
   /** Pi 的逐条消息 token 估算器，覆盖 thinking 与图片内容。 */
@@ -238,6 +238,10 @@ export function buildToolsText(activeToolDefs: ToolDefView[]): string {
       } else {
         sections.push(`  ${JSON.stringify(tool.parameters, null, 2).split("\n").join("\n  ")}`);
       }
+    }
+    if (tool.outputSchema !== undefined) {
+      sections.push("输出：");
+      sections.push(`  ${JSON.stringify(tool.outputSchema, null, 2).split("\n").join("\n  ")}`);
     }
     sections.push("");
   }

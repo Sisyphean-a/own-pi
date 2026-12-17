@@ -170,6 +170,7 @@ test("formats tool definitions with required and optional parameters", () => {
       name: "read",
       description: "读取文件",
       parameters: { properties: { path: { type: "string", description: "路径" } }, required: ["path"] },
+      outputSchema: { type: "object", properties: { lines: { type: "number" } } },
     },
     { name: "bash", parameters: { properties: { command: { type: "string" } } } },
   ]);
@@ -177,6 +178,8 @@ test("formats tool definitions with required and optional parameters", () => {
   assert.match(text, /工具：read/);
   assert.match(text, /说明：读取文件/);
   assert.match(text, / {2}path（string）：路径/);
+  assert.match(text, /输出：/);
+  assert.match(text, /"lines"/);
   assert.match(text, / {2}command（string，可选）/);
   assert.equal(buildToolsText([]), "（无已启用工具）");
 });

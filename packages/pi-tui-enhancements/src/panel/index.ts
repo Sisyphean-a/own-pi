@@ -98,7 +98,11 @@ export default async function quickPanel(pi: ExtensionAPI): Promise<void> {
                     description: item.description,
                   }];
                 }),
-                translation.createModelTranslationRequester(ctx, pi.events),
+                translation.createModelTranslationRequester(
+                  ctx,
+                  pi.events,
+                  typeof pi.appendUsage === "function" ? (record) => pi.appendUsage(record) : undefined,
+                ),
                 controller.signal,
               ))
               .catch((error: unknown) => {

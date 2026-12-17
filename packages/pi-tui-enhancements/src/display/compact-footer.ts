@@ -74,6 +74,7 @@ function addEntryUsage(totals: UsageTotals, value: unknown): boolean {
   const usage = entry.type === "message" ? message.usage : entry.usage;
   const contributes =
     (entry.type === "message" && (role === "assistant" || role === "toolResult")) ||
+    entry.type === "usage" ||
     entry.type === "branch_summary" ||
     entry.type === "compaction";
 

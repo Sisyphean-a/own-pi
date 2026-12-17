@@ -16,7 +16,7 @@
 - `extensions/index.ts` 只负责各功能的独立动态加载；一个功能失败不能阻止其他功能注册。
 - `src/optional-feature.ts` 拥有本包的软依赖装载契约：模块导入失败、缺少约定导出或工厂抛错时只记录日志并跳过，不向调用方抛出；它与 `pi-tui-enhancements` 的同名模块保持接口契约一致且分发独立，日志实现各归本包，不互相依赖。
 - `src/nul-redirect.ts` 拥有 Shell 重定向词法扫描、保守 Here-doc 边界、统计和 `/nulfix` 命令；AI `tool_call` 直接修改输入，手动 `user_bash` 只在可取得 Pi 原生 Bash backend 时接管执行。
-- `src/fullscreen-scroll.ts` 通过 `ctx.ui.setWidget()` 取得 Pi 的稳定 TUI 代理，在检测到 fullscreen TUI 的 `routeWheel` 与 `wheelScrollLines` seam 后临时提高滚轮行数；会话关闭时恢复原方法。
+- `src/fullscreen-scroll.ts` 通过 `ctx.ui.setWidget()` 取得 Pi 的稳定 TUI 代理，优先调用 `setWheelScrollLines()` 设置滚轮行数；仅在旧运行时只暴露 `wheelScrollLines` 字段时回退 `routeWheel` 包装。停用及会话关闭时恢复设置文件中的 Pi 原生 `fullscreenWheelScrollLines` 值。
 - `src/fullscreen-right-click-copy.ts` 独立取得 fullscreen TUI 代理并临时接入鼠标处理入口：关闭 Pi 的选中即复制且有非空选区时右键复制，复制成功且仍是原选区时清除该选区并请求重绘；失败或异步期间出现新选区时不清除。无选区时调用 Pi 的右键粘贴回调，由 Pi 粘贴到当前聚焦组件；两种接管均消费对应松开事件。已有选区且启用选中即复制、或粘贴回调缺失时不改变原有右键行为；缺少必需 API 时不安装，会话关闭时恢复原方法。
 - `src/auto-extension-update.ts` 使用与 Pi 相同的更新检查；发现更新时只启动一个隐藏 runner，按检查结果逐个执行 `pi update --extension <source>`，不阻塞 Pi 启动。
 - `src/wait.ts` 拥有时间解析、当前进程内存中的任务状态、捕获输入、到期派发、取消和会话清理；设置时间与捕获任务不调用 AI，只有到期后才通过 `sendUserMessage` 作为 `followUp` 进入 Pi。
