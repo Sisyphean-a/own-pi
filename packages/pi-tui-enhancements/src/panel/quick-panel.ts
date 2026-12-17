@@ -3,7 +3,8 @@ import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { fetchProviderUsage, formatProviderUsage } from "../provider-usage.ts";
 import { OVERLAY_OPTIONS } from "../overlay-frame.ts";
-import { loadCombos } from "./combos.ts";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { loadCombos, manageCombo } from "./combos.ts";
 import { QuickPanel } from "./quick-panel-ui.ts";
 import { createSkillDirective, getSkills } from "./skills.ts";
 import type { Combo } from "./combos.ts";
@@ -82,6 +83,27 @@ export async function showQuickPanel(
 
   const skills = getSkills(pi, describe);
   const models = getModels(ctx);
+  let reopenCombos = false;
+  while (true) {
+    const result = await pick(ctx, skills, models, reopenCombos);
+    if (!result) return;
+    if (result.type === "manageCombo") {
+      try {
+        await manageCombo(ctx, models, result.combo, result.remove);
+      } catch (error) {
+        ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+      }
+      reopenCombos = true;
+      continue;
+    }
+    return applySelection(pi, ctx, result);
+  }
+
+}
+
+async function pick(
+  ctx: ExtensionContext, skills: Skill[], models: Model<Api>[], reopenCombos: boolean,
+): Promise<PickerResult | undefined> {
   let combos: Combo[];
   try {
     combos = loadCombos(ctx);
@@ -96,8 +118,7 @@ export async function showQuickPanel(
     return;
   }
 
-  // Provider usage is optional: let the panel open immediately and fill the
-  // footer when the official request completes.
+  // 用量请求不阻塞面板打开。
   const usageModel = ctx.model;
   const usageAbort = new AbortController();
   const usagePromise = fetchProviderUsage(ctx, usageAbort.signal).catch(() => undefined);
@@ -130,11 +151,12 @@ export async function showQuickPanel(
           finish,
           finish,
         );
+        if (reopenCombos) panel.setTab("combos");
         void usagePromise.then((usage) => {
           if (closed || usage === undefined || !sameModel(ctx.model, usageModel)) return;
           panel.setUsage(formatProviderUsage(usage));
         }).catch(() => {
-          // The usage indicator is optional and must not reject the panel.
+          // 用量展示失败不影响面板选择。
         });
         return panel;
       },
@@ -145,19 +167,12 @@ export async function showQuickPanel(
     usageAbort.abort();
   }
 
-  if (!result) return;
+  return result;
+}
 
+async function applySelection(pi: ExtensionAPI, ctx: ExtensionContext, result: Exclude<PickerResult, { type: "manageCombo" }>) {
   if (result.type === "skill") {
     insertSkill(ctx, result.skill);
-    return;
-  }
-
-  if (result.type === "model") {
-    if (await pi.setModel(result.model)) {
-      ctx.ui.notify(`已切换模型：${result.model.id}`, "info");
-    } else {
-      ctx.ui.notify(`无法切换模型：${result.model.provider}/${result.model.id} 未配置认证`, "error");
-    }
     return;
   }
 
@@ -166,6 +181,35 @@ export async function showQuickPanel(
     return;
   }
 
-  pi.setThinkingLevel(result.level);
-  ctx.ui.notify(`已切换思考等级：${pi.getThinkingLevel()}`, "info");
+  let label: string;
+  if (result.type === "model") {
+    if (!await pi.setModel(result.model)) {
+      ctx.ui.notify(`无法切换模型：${result.model.provider}/${result.model.id} 未配置认证`, "error");
+      return;
+    }
+    label = `模型：${result.model.provider}/${result.model.id}`;
+  } else {
+    pi.setThinkingLevel(result.level);
+    label = `思考等级：${pi.getThinkingLevel()}`;
+    if (result.saveDefault && pi.getThinkingLevel() !== result.level) {
+      ctx.ui.notify(`实际${label}，未保存默认值`, "warning");
+      return;
+    }
+  }
+  if (result.saveDefault) {
+    try {
+      const settings = SettingsManager.create(ctx.cwd, undefined, { projectTrusted: false });
+      const [loadError] = settings.drainErrors();
+      if (loadError) throw loadError.error;
+      if (result.type === "model") settings.setDefaultModelAndProvider(result.model.provider, result.model.id);
+      else settings.setDefaultThinkingLevel(result.level);
+      await settings.flush();
+      const [writeError] = settings.drainErrors();
+      if (writeError) throw writeError.error;
+    } catch (error) {
+      ctx.ui.notify(`已切换${label}，但默认值保存失败：${error}`, "error");
+      return;
+    }
+  }
+  ctx.ui.notify(`已切换${result.saveDefault ? "并设为默认" : ""}${label}`, "info");
 }

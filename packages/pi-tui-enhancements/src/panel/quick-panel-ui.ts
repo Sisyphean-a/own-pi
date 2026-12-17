@@ -71,6 +71,7 @@ export class QuickPanel {
   private readonly onSelect: (result: PickerResult) => void;
   private readonly onCancel: () => void;
   private readonly onDispose: () => void;
+  private readonly currentThinkingLevel: ModelThinkingLevel;
   private readonly filters = emptyFilters();
   private selectList: SelectList;
   private tab: PickerTab = "skills";
@@ -81,7 +82,7 @@ export class QuickPanel {
     skills: Skill[],
     models: Model<Api>[],
     currentModel: Model<Api> | undefined,
-    private readonly currentThinkingLevel: ModelThinkingLevel,
+    currentThinkingLevel: ModelThinkingLevel,
     thinkingLevels: ModelThinkingLevel[],
     combos: Combo[],
     theme: PickerTheme,
@@ -91,6 +92,7 @@ export class QuickPanel {
     onCancel: () => void,
     onDispose: () => void = () => {},
   ) {
+    this.currentThinkingLevel = currentThinkingLevel;
     this.theme = theme;
     this.keybindings = keybindings;
     this.tui = tui;
@@ -134,7 +136,7 @@ export class QuickPanel {
         return {
           value: combo.name,
           label: combo.name,
-          description: `${combo.provider}/${combo.modelId} · 思考：${combo.thinkingLevel}${unavailable}${isCurrent ? " · 当前" : ""}`,
+          description: `${combo.scope} · ${combo.provider}/${combo.modelId} · 思考：${combo.thinkingLevel}${unavailable}${isCurrent ? " · 当前" : ""}`,
         };
       }),
     };
@@ -213,6 +215,26 @@ export class QuickPanel {
       return;
     }
 
+    if (this.tab === "combos") {
+      if (matchesKey(data, Key.ctrl("n"))) {
+        this.onSelect({ type: "manageCombo" });
+        return;
+      }
+      const remove = matchesKey(data, Key.ctrl("d"));
+      if (remove || matchesKey(data, Key.ctrl("e"))) {
+        const item = this.selectList.getSelectedItem();
+        const combo = item && this.combosByName.get(item.value);
+        if (combo) this.onSelect({ type: "manageCombo", combo, remove });
+        return;
+      }
+    }
+    const save = this.saveBinding();
+    if (save && this.keybindings.matches(data, save)) {
+      const item = this.selectList.getSelectedItem();
+      if (item) this.selectItem(item, true);
+      return;
+    }
+
     if (this.matches(data, "tui.select.up") || this.matches(data, "tui.select.down")) {
       this.selectList.handleInput(data);
       this.tui.requestRender();
@@ -248,7 +270,7 @@ export class QuickPanel {
     this.setTab(pickerTabs[nextIndex]!);
   }
 
-  private setTab(tab: PickerTab): void {
+  setTab(tab: PickerTab): void {
     if (this.tab === tab) return;
 
     this.tab = tab;
@@ -268,10 +290,17 @@ export class QuickPanel {
     this.tabs.setText(tabs.join(this.theme.fg("muted", "  │  ")));
   }
 
+  private saveBinding() {
+    if (this.tab === "models") return "app.models.save" as const;
+    if (this.tab === "thinking") return "app.thinking.save" as const;
+  }
+
   private helpText(): string {
-    return this.tab === "combos" && this.items.combos.length === 0
-      ? "暂无组合 · 配置 quick-panel.json 后重新打开"
-      : "←→ 切换页 · 输入筛选 · Tab 补全 · ↑↓ 选择 · Enter 确认 · Esc 取消";
+    if (this.tab === "combos") return "Ctrl+N 新建 · Ctrl+E 编辑 · Ctrl+D 删除 · Enter 应用 · Esc 取消";
+    const binding = this.saveBinding();
+    const keys = binding && this.keybindings.getKeys(binding).join("/");
+    if (keys) return keys + " 设为默认 · Enter 本次切换 · ←→ 切换页 · Esc 取消";
+    return "←→ 切换页 · 输入筛选 · Tab 补全 · ↑↓ 选择 · Enter 确认 · Esc 取消";
   }
 
   private renderHelp(width: number): string {
@@ -330,7 +359,7 @@ export class QuickPanel {
     return list;
   }
 
-  private selectItem(item: SelectItem): void {
+  private selectItem(item: SelectItem, saveDefault = false): void {
     if (this.tab === "skills") {
       const skill = this.skillsByName.get(item.value);
       if (skill) this.onSelect({ type: "skill", skill });
@@ -339,7 +368,7 @@ export class QuickPanel {
 
     if (this.tab === "models") {
       const model = this.modelsByKey.get(item.value);
-      if (model) this.onSelect({ type: "model", model });
+      if (model) this.onSelect({ type: "model", model, saveDefault });
       return;
     }
 
@@ -350,7 +379,7 @@ export class QuickPanel {
     }
 
     const level = this.thinkingLevelsByName.get(item.value);
-    if (level) this.onSelect({ type: "thinking", level });
+    if (level) this.onSelect({ type: "thinking", level, saveDefault });
   }
 
   private selectCurrent(): void {

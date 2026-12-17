@@ -25,6 +25,17 @@ function createEditor(
   return new InspectableEditor(tui, theme, keybindings, openPanel, openCommandPalette);
 }
 
+test("Alt+L 和 Ctrl+L 打开快捷面板并保留草稿", () => {
+  let opened = 0;
+  const editor = createEditor(() => opened++);
+  editor.setText("草稿");
+  editor.handleInput("\x1bl");
+  assert.equal(opened, 1);
+  editor.handleInput("\x0c");
+  assert.equal(opened, 2);
+  assert.equal(editor.getText(), "草稿");
+});
+
 function workingIndicator(): Parameters<InspectableEditor["setWorkingStatusIndicator"]>[0] {
   return {
     kind: "working",

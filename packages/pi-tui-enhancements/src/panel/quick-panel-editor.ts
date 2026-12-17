@@ -41,7 +41,7 @@ export class QuickPanelEditor extends CustomEditor {
   }
 
   handleInput(data: string): void {
-    if (matchesKey(data, Key.ctrl("l"))) {
+    if (matchesKey(data, Key.ctrl("l")) || matchesKey(data, Key.alt("l"))) {
       this.openPanel();
       return;
     }

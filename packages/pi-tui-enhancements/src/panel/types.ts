@@ -12,9 +12,10 @@ export type PickerTab = "skills" | "models" | "combos" | "thinking";
 
 export type PickerResult =
   | { type: "skill"; skill: Skill }
-  | { type: "model"; model: Model<Api> }
+  | { type: "model"; model: Model<Api>; saveDefault?: boolean }
   | { type: "combo"; combo: Combo }
-  | { type: "thinking"; level: ModelThinkingLevel };
+  | { type: "manageCombo"; combo?: Combo; remove?: boolean }
+  | { type: "thinking"; level: ModelThinkingLevel; saveDefault?: boolean };
 
 export type PickerTheme = {
   bold(text: string): string;
