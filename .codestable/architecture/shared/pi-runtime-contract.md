@@ -5,7 +5,7 @@
 ## 编译与验证基线
 
 - 当前基线是 Pi `1.10.0`。对 Pi 核心包（`@earendil-works/pi-coding-agent`、`@earendil-works/pi-ai`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-tui`）只声明 `*` peer dependency，不打包、不在运行时固定版本；开发依赖固定到当前基线，用于类型检查与测试。
-- `pi-observational-memory`、`pi-optimization`、`pi-token-stats`、`pi-tui-enhancements` 提供 `npm run typecheck`（`tsc --noEmit`）与 `npm run check`（类型检查加测试）；提升 Pi 基线时必须先让两者通过。`pi-lsp-feedback` 是纯 JavaScript 包，没有类型检查入口。
+- `pi-observational-memory`、`pi-optimization`、`pi-token-stats`、`pi-tui-enhancements`、`pi-subagent` 提供 `npm run typecheck`（`tsc --noEmit`）与 `npm run check`（类型检查加测试）；提升 Pi 基线时必须先让两者通过。`pi-lsp-feedback` 是纯 JavaScript 包，没有类型检查入口。
 
 ## 内部 agent loop 上下文
 

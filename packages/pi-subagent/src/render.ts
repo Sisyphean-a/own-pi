@@ -1,0 +1,53 @@
+/** 通知卡片渲染器。 */
+
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { type CardIcon, type Component, errorIcon, stoppedIcon, successIcon } from "./ui/card.ts";
+import { formatDuration } from "./ui/spinner.ts";
+import { type CardBody, renderNoDetailsCard, renderNotificationCard } from "./card.ts";
+import type { NotificationDetails } from "./types.ts";
+
+function formatTokens(n: number): string {
+	return n.toLocaleString("en-US");
+}
+
+export function renderNotification(
+	message: { details?: NotificationDetails },
+	{ expanded }: { expanded: boolean },
+	theme: Theme,
+): Component {
+	const d = message.details;
+
+	if (!d) {
+		return renderNoDetailsCard(theme);
+	}
+
+	const icon: CardIcon = d.status === "completed" ? successIcon : d.status === "failed" ? errorIcon : stoppedIcon;
+
+	const status: { text: string; color: "error" | "muted" | "warning" } =
+		d.status === "failed"
+			? { text: "failed", color: "error" }
+			: d.status === "stopped"
+				? { text: "stopped", color: "warning" }
+				: { text: "completed", color: "muted" };
+
+	const metaParts: string[] = [];
+	if (d.model) metaParts.push(d.model);
+	if (d.thinking) metaParts.push(d.thinking);
+	if (d.usage?.durationMs != null) metaParts.push(`Took ${formatDuration(d.usage.durationMs)}`);
+	if (d.usage?.tokens != null) metaParts.push(`${formatTokens(d.usage.tokens)} tokens`);
+	if (d.usage?.toolUses != null) metaParts.push(`${d.usage.toolUses} tool use${d.usage.toolUses === 1 ? "" : "s"}`);
+
+	if (d.idle) metaParts.push("idle");
+
+	const body: CardBody = d.result?.trim() ? { message: d.result.trim() } : {};
+
+	return renderNotificationCard(
+		{
+			header: { icon, name: "Agent", title: d.label, tail: status, meta: metaParts },
+			body,
+			footer: d.sessionPath,
+			expanded,
+		},
+		theme,
+	);
+}

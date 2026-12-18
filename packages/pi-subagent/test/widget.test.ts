@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { interpretEvent } from "../src/event-interpret.ts";
+import { AgentWidget, activityToRows } from "../src/widget.ts";
+
+describe("activityToRows — pure data (width clipping lives in the widget render layer)", () => {
+	it("maps short tool args to one tool row", () => {
+		const rows = activityToRows({ kind: "tool", name: "bash", args: "ls -la" });
+		assert.deepEqual(rows, [{ style: "tool", content: "bash: ls -la" }]);
+	});
+
+	it("does not truncate long args (render layer clips to terminal width)", () => {
+		const rows = activityToRows({ kind: "tool", name: "write", args: "x".repeat(5000) });
+		const content = rows[0]?.content ?? "";
+		assert.equal(content, `write: ${"x".repeat(5000)}`);
+	});
+
+	it("flattens multi-line tool args (heredoc payloads) to a single line", () => {
+		const rows = activityToRows({ kind: "tool", name: "bash", args: "cat > /tmp/x.py << 'EOF'\nimport colorsys\nEOF" });
+		const content = rows[0]?.content ?? "";
+		assert.ok(!content.includes("\n"), "newlines must be flattened");
+		assert.match(content, /import colorsys/);
+	});
+
+	it("keeps streamed text as-is (no clipping at the data layer)", () => {
+		const rows = activityToRows({ kind: "text", text: "y".repeat(1000) });
+		assert.equal(rows[0]?.content, "y".repeat(1000));
+	});
+
+	it("renders a retry wait as one thinking-styled sentence (waiting, not working)", () => {
+		const rows = activityToRows({
+			kind: "throttled",
+			attempt: 2,
+			maxAttempts: 3,
+			delayMs: 4000,
+			reason: "429 Rate limited",
+		});
+		assert.deepEqual(rows, [{ style: "thinking", content: "retry 2/3 in 4s: 429 Rate limited" }]);
+	});
+
+	it("rounds a sub-second delay to whole seconds", () => {
+		const rows = activityToRows({ kind: "throttled", attempt: 1, maxAttempts: 3, delayMs: 1_400, reason: "429" });
+		assert.equal(rows[0]?.content, "retry 1/3 in 1s: 429");
+	});
+
+	it("drops the wait when the delay is zero (baseDelayMs: 0 is legal)", () => {
+		const rows = activityToRows({ kind: "throttled", attempt: 1, maxAttempts: 3, delayMs: 0, reason: "429" });
+		assert.equal(rows[0]?.content, "retry 1/3: 429", "no `in 0s` — a wait with no wait in it");
+	});
+
+	it("leaves no dangling separator when there is no reason", () => {
+		const rows = activityToRows({ kind: "throttled", attempt: 1, maxAttempts: 3, delayMs: 2000, reason: "" });
+		assert.equal(rows[0]?.content, "retry 1/3 in 2s");
+	});
+});
+
+describe("render — a long retry reason must not eat the head", () => {
+	it("keeps `retry 2/3` on the line at 80 columns", () => {
+
+		const { ui, lines } = capture();
+		const w = new AgentWidget(ui);
+		w.add(agent(), "running");
+
+		const [ev] = interpretEvent({
+			type: "auto_retry_start",
+			attempt: 2,
+			maxAttempts: 3,
+			delayMs: 4000,
+			errorMessage: "upstream overloaded while dispatching this request to the selected provider",
+		});
+		if (ev?.type !== "throttled") throw new Error("expected a throttled event");
+		w.updateActivity("zoe", ev.activity);
+
+		assert.match(lines(80).join("\n"), /retry 2\/3/, "the head survives tail clipping");
+	});
+});
+
+function capture(): { ui: never; lines: (width?: number) => string[] } {
+	let render: ((width?: number) => string[]) | undefined;
+	const ui = {
+		setWidget: (_key: string, widget: unknown): void => {
+			render =
+				typeof widget === "function"
+					? (widget as (tui: unknown, th: unknown) => { render: (width?: number) => string[] })(
+							{ requestRender: () => {} },
+							theme,
+						).render
+					: undefined;
+		},
+	} as never;
+	return { ui, lines: (width) => render?.(width) ?? [] };
+}
+
+const theme = {
+	fg: (_color: string, s: string): string => s,
+	bold: (s: string): string => s,
+	italic: (s: string): string => s,
+} as never;
+
+const agent = (): never =>
+	({
+		agentId: "zoe",
+		label: "reviewer",
+		startedAt: Date.now(),
+		getLatestActivity: () => ({ kind: "tool", name: "bash", args: "pnpm test" }),
+	}) as never;
+
+describe("AgentWidget — an idle agent shows no live output", () => {
+	it("keeps the name row and drops the output line when it goes idle", () => {
+		const { ui, lines } = capture();
+		const w = new AgentWidget(ui);
+		w.add(agent(), "running");
+		assert.match(lines().join("\n"), /@zoe — reviewer/, "running: the row is there");
+		assert.match(lines().join("\n"), /bash: pnpm test/, "running: so is its output");
+
+		w.setStatus("zoe", "idle");
+
+		const idle = lines().join("\n");
+		assert.match(idle, /@zoe — reviewer/, "still addressable");
+		assert.doesNotMatch(idle, /bash: pnpm test/, "and no stale output claiming it is working");
+	});
+
+	it("does not bring the old output back when it is woken", () => {
+		const { ui, lines } = capture();
+		const w = new AgentWidget(ui);
+		w.add(agent(), "running");
+		w.setStatus("zoe", "idle");
+		w.setStatus("zoe", "running");
+
+		assert.doesNotMatch(lines().join("\n"), /bash: pnpm test/);
+		w.updateActivity("zoe", { kind: "text", text: "reading the diff" });
+		assert.match(lines().join("\n"), /reading the diff/, "a woken agent still reports new work");
+	});
+
+	it("an agent registered as idle has no output line either", () => {
+		const { ui, lines } = capture();
+		const w = new AgentWidget(ui);
+		w.add(agent(), "idle");
+
+		const registered = lines().join("\n");
+		assert.match(registered, /@zoe — reviewer/);
+		assert.doesNotMatch(registered, /bash: pnpm test/);
+	});
+
+	it("a later report does not reset the row's start time", () => {
+
+		const { ui, lines } = capture();
+		const w = new AgentWidget(ui);
+		const first = Date.now() - 60_000;
+		w.addNested({ agentId: "kid", label: "scan", startedAt: first, indent: 1, status: "running" });
+		w.addNested({ agentId: "kid", label: "scan", startedAt: Date.now(), indent: 1, status: "running" });
+
+		const elapsed = Number(/\((\d+)\.\d+s\)/.exec(lines().join("\n"))?.[1]);
+		assert.ok(elapsed >= 59, `elapsed still counts from the first report, got ${elapsed}s`);
+	});
+
+	it("the same rule holds for a nested descendant reported idle", () => {
+		const { ui, lines } = capture();
+		const w = new AgentWidget(ui);
+		const nested = { agentId: "kid", label: "scan", startedAt: Date.now(), indent: 1, status: "running" as const };
+		w.addNested(nested);
+		w.updateActivity("kid", { kind: "tool", name: "grep", args: "TODO" });
+		assert.match(lines().join("\n"), /grep: TODO/);
+
+		w.addNested({ ...nested, status: "idle" });
+
+		const after = lines().join("\n");
+		assert.match(after, /@kid — scan/, "the row stays");
+		assert.doesNotMatch(after, /grep: TODO/, "its running-phase output does not");
+	});
+});

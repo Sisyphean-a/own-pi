@@ -1,6 +1,6 @@
 # own-pi
 
-本仓库维护六个可独立安装的 Pi 扩展包。停止开发的包归档在 `old-packages/`，不参与自动安装。下面的命令都在仓库根目录运行。
+本仓库维护七个可独立安装的 Pi 扩展包。停止开发的包归档在 `old-packages/`，不参与自动安装。下面的命令都在仓库根目录运行。
 
 ## 一键重新安装当前目录扩展
 
@@ -86,5 +86,16 @@ pi install ./packages/pi-deepseek-search
 ```
 
 详见 [`packages/pi-deepseek-search/README.md`](packages/pi-deepseek-search/README.md)。
+
+## pi-subagent
+
+子代理扩展：通过 `agent_spawn` / `agent_send` / `agent_stop` 启动、通信和停止独立的 Pi 子代理进程；支持并发、持久驻留、嵌套深度、配额队列、完成通知与运行中用量同步，可在 `settings.json` 的 `pi-subagent` 段配置默认模型与思考等级。
+
+```bash
+pi -e ./packages/pi-subagent
+pi install ./packages/pi-subagent
+```
+
+详见 [`packages/pi-subagent/README.md`](packages/pi-subagent/README.md)。
 
 所有包对可选外部能力采用软依赖：缺少对应插件或运行时 API 时只停用受影响的逻辑，不阻断 Pi 或其他扩展启动。

@@ -14,6 +14,8 @@
 
 - `package:pi-deepseek-search`：所有者 `packages/pi-deepseek-search`；[包架构](packages/pi-deepseek-search.md)；入口 `extensions/index.js`。
 
+- `package:pi-subagent`：所有者 `packages/pi-subagent`；[包架构](packages/pi-subagent.md)；入口 `extensions/index.ts`，代码 `src/index.ts`、`src/tools/`、`src/settings.ts`、`src/queue.ts`、`src/agent-process.ts`、`src/lifecycle.ts`、`src/ui/`。
+
 ## 共享机制
 
 - [可选扩展依赖](shared/optional-extension-dependencies.md)：所有扩展对外部插件、可选 peer 和运行时能力的降级契约。

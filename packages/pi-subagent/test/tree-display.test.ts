@@ -1,0 +1,297 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import type { AgentTreeEvent } from "../src/event-interpret.ts";
+import extension from "../src/index.ts";
+import { createLiveTree } from "../src/live-tree.ts";
+import { clearState, shared } from "../src/state.ts";
+import { completionReport, createSubtreeDisplay, createTreeTelemetry, type TreeTelemetry } from "../src/tree-display.ts";
+
+function fakeWidget() {
+	const calls: string[] = [];
+	const nested: Array<{ agentId: string; parentId?: string; indent: number }> = [];
+	return {
+		calls,
+		nested,
+		addNested(a: { agentId: string; parentId?: string; indent: number }) {
+			nested.push(a);
+			calls.push(`add:${a.agentId}@${a.indent}`);
+		},
+		updateActivity(id: string, activity: { kind: string }) {
+			calls.push(`activity:${id}:${activity.kind}`);
+		},
+		remove(id: string, status: string) {
+			calls.push(`remove:${id}:${status}`);
+		},
+		add() {},
+		setStatus() {},
+		dispose() {},
+	};
+}
+
+function harness(opts: { hasParent?: boolean } = {}) {
+	const w = fakeWidget();
+	let exists = false;
+	const forward: AgentTreeEvent[] = [];
+	const display = createSubtreeDisplay({
+		hasParent: opts.hasParent ?? false,
+		live: createLiveTree(),
+		getWidget: () => (exists ? (w as never) : undefined),
+		forward: (e) => forward.push(e),
+	});
+	return {
+		display,
+		w,
+		forward,
+		openWidget() {
+			exists = true;
+		},
+	};
+}
+
+const addAt = (depth: number): Extract<AgentTreeEvent, { op: "add" }> => ({
+	op: "add",
+	id: "k1",
+	label: "K",
+	startedAt: 1,
+	depth,
+	status: "running",
+});
+
+describe("createSubtreeDisplay", () => {
+	it("non-root → forwards with depth + 1, never touches the widget", () => {
+		const h = harness({ hasParent: true });
+		h.openWidget();
+		h.display.onTreeEvent(addAt(1));
+		assert.deepEqual(h.w.calls, []);
+		assert.deepEqual(h.forward, [{ op: "add", id: "k1", label: "K", startedAt: 1, depth: 2, status: "running" }]);
+	});
+
+	it("root → widget rows at the forwarded depth", () => {
+		const h = harness();
+		h.openWidget();
+		h.display.onTreeEvent(addAt(2));
+		assert.deepEqual(h.w.calls, ["add:k1@2"]);
+	});
+
+	it("add carries the direct parent id through to the widget row", () => {
+		const h = harness();
+		h.openWidget();
+		h.display.onTreeEvent({ ...addAt(1), parent: "a" });
+		assert.equal(h.w.nested[0]?.parentId, "a");
+	});
+
+	it("activity lands on the row; remove drops the row the live tree reports", () => {
+		const h = harness();
+		h.openWidget();
+		h.display.onTreeEvent(addAt(1));
+		h.display.onTreeEvent({ op: "activity", id: "k1", activity: { kind: "tool", name: "bash", args: "ls" } });
+		h.display.onTreeEvent({ op: "remove", id: "k1", status: "done" });
+		assert.deepEqual(h.w.calls, ["add:k1@1", "activity:k1:tool", "remove:k1:done"]);
+	});
+
+	it("a removal cascades: rows for dead descendants go too", () => {
+		const h = harness();
+		h.openWidget();
+		h.display.onTreeEvent({ ...addAt(1), id: "parent" });
+		h.display.onTreeEvent({ ...addAt(2), id: "child", parent: "parent" });
+		h.w.calls.length = 0;
+
+		h.display.onTreeEvent({ op: "remove", id: "parent", status: "done" });
+		assert.deepEqual(h.w.calls.sort(), ["remove:child:stopped", "remove:parent:done"]);
+	});
+
+	it("lifecycle is tracked even when the display is only forwarding (rpc sub-agent)", () => {
+
+		const live = createLiveTree();
+		live.add("self", "");
+		const display = createSubtreeDisplay({
+			hasParent: true,
+			live,
+			getWidget: () => undefined,
+			forward: () => {},
+		});
+		display.onTreeEvent({ ...addAt(1), id: "child", parent: "self" });
+		assert.equal(live.hasLiveDescendants("self"), true);
+	});
+
+	it("no widget (non-TUI root) → events are dropped, not thrown", () => {
+		const h = harness();
+		assert.doesNotThrow(() => h.display.onTreeEvent(addAt(0)));
+		assert.deepEqual(h.w.calls, []);
+	});
+});
+
+describe("completionReport — decide once, not inside a closure", () => {
+	const cases: Array<{
+		name: string;
+		agent: { persistent?: boolean };
+		completion: { status: "completed" | "failed" | "stopped" };
+		want: { op: string; status: string };
+	}> = [
+		{
+			name: "persistent + completed → the row stays, as idle",
+			agent: { persistent: true },
+			completion: { status: "completed" },
+			want: { op: "add", status: "idle" },
+		},
+		{
+			name: "persistent + failed → it is gone (a failed wake is not resident)",
+			agent: { persistent: true },
+			completion: { status: "failed" },
+			want: { op: "remove", status: "failed" },
+		},
+		{
+			name: "one-shot + completed → it exited",
+			agent: {},
+			completion: { status: "completed" },
+			want: { op: "remove", status: "done" },
+		},
+		{
+			name: "one-shot + failed",
+			agent: {},
+			completion: { status: "failed" },
+			want: { op: "remove", status: "failed" },
+		},
+		{
+			name: "persistent + stopped → stopped means stopped, resident or not",
+			agent: { persistent: true },
+			completion: { status: "stopped" },
+			want: { op: "remove", status: "stopped" },
+		},
+	];
+
+	for (const c of cases) {
+		it(c.name, () => {
+			assert.deepEqual(completionReport(c.agent, c.completion), c.want);
+		});
+	}
+});
+
+describe("createTreeTelemetry — the upward channel", () => {
+	afterEach(() => clearState());
+
+	function upChannel(): { events: AgentTreeEvent[]; tree: TreeTelemetry } {
+		const handlers = new Map<string, unknown[]>();
+		extension({
+			on: (event: string, handler: unknown): void => {
+				handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+			},
+			registerTool: (): void => {},
+			registerMessageRenderer: (): void => {},
+			sendMessage: (): void => {},
+			getThinkingLevel: (): string => "off",
+		} as never);
+		const events: AgentTreeEvent[] = [];
+		const s = shared();
+		s.ui = { setStatus: (_key: string, text: string | undefined): void => void events.push(JSON.parse(String(text))) };
+		return { events, tree: createTreeTelemetry(true, "abe") };
+	}
+
+	const kid = { agentId: "kid", label: "scan", startedAt: 1 };
+
+	it("a persistent completion reports idle and keeps the id tracked", () => {
+		const { events, tree } = upChannel();
+
+		tree.add(kid, "idle");
+		assert.deepEqual(events.at(-1), {
+			op: "add",
+			id: "kid",
+			label: "scan",
+			startedAt: 1,
+			depth: 1,
+			status: "idle",
+			parent: "abe",
+		});
+
+		tree.activity({ agentId: "kid", getLatestActivity: () => ({ kind: "tool", name: "bash", args: "ls" }) });
+		assert.equal(events.at(-1)?.op, "activity");
+	});
+
+	it("a wake reports running again, and the following activity still gets through", () => {
+		const { events, tree } = upChannel();
+		tree.add(kid, "idle");
+
+		tree.add(kid, "running");
+		assert.deepEqual(
+			events.map((e) => `${e.op}:${e.op === "add" ? e.status : ""}`),
+			["add:idle", "add:running"],
+		);
+		tree.activity({ agentId: "kid", getLatestActivity: () => ({ kind: "text", text: "reading" }) });
+		assert.equal(events.at(-1)?.op, "activity");
+	});
+
+	it("the same status twice is one fact, not two (completion then idle flip)", () => {
+		const { events, tree } = upChannel();
+		tree.add(kid, "idle");
+		tree.add(kid, "idle");
+		assert.equal(events.length, 1);
+	});
+
+	it("stopping still reports a removal, and nothing is tracked afterwards", () => {
+		const { events, tree } = upChannel();
+		tree.add(kid, "idle");
+		tree.remove("kid", "stopped");
+		assert.deepEqual(events.at(-1), { op: "remove", id: "kid", status: "stopped" });
+		tree.activity({ agentId: "kid", getLatestActivity: () => ({ kind: "text", text: "late" }) });
+		assert.equal(events.length, 2, "a removed id reports nothing more");
+	});
+
+	it("waking a resident agent goes through the registry seam, not around it", async () => {
+
+		const handlers = new Map<string, unknown[]>();
+		extension({
+			on: (event: string, handler: unknown): void => {
+				handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+			},
+			registerTool: (): void => {},
+			registerMessageRenderer: (): void => {},
+			sendMessage: (): void => {},
+			getThinkingLevel: (): string => "off",
+		} as never);
+		const events: AgentTreeEvent[] = [];
+		shared().ui = {
+			setStatus: (_k: string, text: string | undefined): void => void events.push(JSON.parse(String(text))),
+		};
+		shared().tree = createTreeTelemetry(true, "abe");
+		shared().registry.register(
+			{
+				agentId: "kid",
+				label: "scan",
+
+				startedAt: 1_000,
+				sendMessage: async () => true,
+				stoppedByControl: false,
+				stop: async () => {},
+			},
+			"idle",
+		);
+
+		await shared().registry.deliver("kid", "keep going");
+
+		const wake = events.filter((e) => e.op === "add");
+		assert.equal(wake.length, 1, "the wake is reported exactly once");
+		assert.equal((wake[0] as { status?: string }).status, "running");
+
+		assert.equal((wake[0] as { startedAt?: number }).startedAt, 1_000);
+	});
+
+	it("a root session reports nothing upward (there is nobody above it)", () => {
+		const handlers = new Map<string, unknown[]>();
+		extension({
+			on: (event: string, handler: unknown): void => {
+				handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+			},
+			registerTool: (): void => {},
+			registerMessageRenderer: (): void => {},
+			sendMessage: (): void => {},
+			getThinkingLevel: (): string => "off",
+		} as never);
+		const events: AgentTreeEvent[] = [];
+		shared().ui = {
+			setStatus: (_k: string, text: string | undefined): void => void events.push(JSON.parse(String(text))),
+		};
+		const tree = createTreeTelemetry(false, "");
+		tree.add(kid, "running");
+		assert.deepEqual(events, []);
+	});
+});
