@@ -391,6 +391,17 @@ describe("reload — the agents outlive the extension instance", () => {
 		assert.equal(shared().deferred.length, 0, "an unreadable report is dropped, not queued");
 	});
 
+	it("直接子代理的 @parent 消息只投递给当前会话一次", () => {
+		const a = host();
+		extension(a.pi);
+		onChildMessage({ to: "@parent", from: "abe", message: "need a decision" });
+		assert.equal(a.sent.length, 1);
+		assert.partialDeepStrictEqual(a.sent[0], {
+			customType: "subagent-message",
+			details: { from: "abe", message: "need a decision" },
+		});
+	});
+
 	it("an inbound message after the conversation ended parks nothing", async () => {
 		const a = host();
 		extension(a.pi);

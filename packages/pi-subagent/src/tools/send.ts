@@ -63,6 +63,12 @@ export function registerSendTool(pi: ExtensionAPI, s: SubagentState): void {
 				label: registry.lookup(target)?.label,
 				agentId: registry.lookup(target)?.agentId,
 			};
+			if (r.verb === "submitted") {
+				return {
+					content: [{ type: "text", text: "已向 @parent 提交消息，未确认送达。" }],
+					details: { ...details, submitted: true },
+				};
+			}
 			if (r.verb === "queued") {
 
 				return {

@@ -106,7 +106,8 @@ export const sendView = createToolView<Record<string, unknown>, Record<string, u
 		if (ctx.status === "error") return "failed";
 		if (ctx.status === "processing") return "sending\u2026";
 
-		if ((ctx.result?.data as { queued?: unknown } | undefined)?.queued) return "queued";
+		if (ctx.result?.data?.submitted) return "submitted";
+		if (ctx.result?.data?.queued) return "queued";
 		return "delivered";
 	},
 

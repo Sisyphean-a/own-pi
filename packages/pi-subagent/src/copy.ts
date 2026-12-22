@@ -1,4 +1,4 @@
-/** 工具描述、提示与用户可见结果文案（兼容原英文工具契约）。 */
+/** 工具描述、提示与用户可见结果文案。 */
 
 export interface ToolCopy {
 
@@ -11,58 +11,43 @@ export interface ToolCopy {
 	paramDescriptions: Record<string, string>;
 }
 
+export const MODEL_GUIDANCE =
+	"按模型能力和成本分工。使用 Flash 等低成本模型时，优先委派检索、提取、按明确规则核对或局部修改。复杂设计、隐含契约和高风险判断由主代理负责。能力不确定时缩小任务或自己做，不擅自换用更贵的模型。";
+
+export const CHILD_GUIDANCE =
+	"你是子代理。只做委派范围内的工作，沿用已定规则和接口，不改他人负责的部分。缺少关键决定或发现跨模块冲突时，用 agent_send 向 @parent 简短提问，不自行猜测；无法继续时报告阻塞。优先做针对性验证，除非要求，不重复跑全项目检查。简报结论、证据或改动、验证结果及待集成事项。";
+
 export const TOOL_COPY = {
 	agent_spawn: {
-		description:
-			"Spawn an isolated sub-agent with its own context. Returns an agent id immediately; " +
-			"the result arrives as a completion notification.",
-		snippet: "Spawn an isolated sub-agent for heavy, parallel, or context-heavy work",
+		description: "启动上下文独立的子代理，立即返回 ID，完成后异步通知结论。",
+		snippet: "委派边界清晰、收益大于协调成本的任务",
 		guidelines: [
-			"Write agent_spawn prompts self-contained — the sub-agent has zero context: include paths, constraints, and the expected output shape.",
-			"For independent work, issue several agent_spawn calls together and keep working while they run.",
-			"When the agents are the only thing left to wait for, end your turn instead of sleeping or polling — the next result starts a new turn.",
-			"You receive only a sub-agent's conclusion, not what it read — delegate when the raw material dwarfs the answer.",
+			"优先用 agent_spawn 做大量材料的只读调查、日志分析或独立复核。小改动直接做；主代理负责关键决策、集成和最终验证。",
+			"仅当业务独立、接口已定、写入不冲突且可分别验证时，才并行委派实现。文件不同不等于独立；同一页面、业务链路、共享状态或依赖多轮讨论的实现默认由一个代理统筹。",
+			"新子代理看不到父会话历史。agent_spawn 须交代目标、相关路径、已定规则和用户偏好、读写边界、验收与返回要求；只读调查按需限制 tools。",
+			"确定委派后，独立任务一起启动，自己继续不冲突的工作。只剩等待时结束回合，通知会唤起你，不休眠或轮询。",
 		],
 		paramDescriptions: {
-			model:
-				"Model for the sub-agent — provider/modelId or fuzzy name. " +
-				"Omit to use pi-subagent's configured default model if set, otherwise yours.",
-			thinking:
-				'Reasoning intensity ("off"…"max"). ' +
-				"Omit to use pi-subagent's configured default thinking if set, otherwise yours.",
-			tools: "Tool allowlist. Omit to grant all; for read-only exploration restrict to read/grep/find/ls.",
-			timeoutMs:
-				"Optional wall-clock deadline for the whole task, in ms. Omit for no limit. " +
-				"On expiry the agent is stopped and the notification reports stopped.",
-			resume:
-				"Session file to continue — the path a previous completion notification reported. " +
-				"The prompt runs on top of that history.",
-			persistent:
-				"Keep the agent resident (idle, zero token) after it completes so you can send " +
-				"follow-ups. Default false (it exits when done).",
+			model: "provider/modelId 或模糊名称；省略使用子代理配置，未配置则继承当前模型。",
+			thinking: "思考等级（off 至 max）；省略使用子代理配置，未配置则继承当前等级。",
+			tools: "工具白名单，省略则不限制。只读调查可指定 read、grep、find、ls；保留代理通信工具。",
+			timeoutMs: "任务总时限（毫秒），默认不限；超时停止并通知。",
+			resume: "继续完成通知中指定的子会话文件，保留其历史。",
+			persistent: "完成后空闲驻留，可追加任务；默认结束进程。",
 		},
 	},
 	agent_stop: {
-		description:
-			"Terminate a sub-agent: a running one discards its work, a persistent idle one exits. " +
-			"Deliberate stops are not notified.",
-		snippet: "Stop a running or idle sub-agent",
-		guidelines: ["Stop a persistent agent when you no longer need it — it holds a resident process until stopped."],
-		paramDescriptions: {
-			agent_id: 'The agent id to stop (e.g. "@max").',
-		},
+		description: "停止运行中或空闲的子代理，或取消排队操作。主动停止不发完成通知。",
+		snippet: "停止子代理或取消排队",
+		guidelines: ["常驻代理空闲仍占用进程，不再需要时用 agent_stop 释放。"],
+		paramDescriptions: { agent_id: "代理 ID，如 @max。" },
 	},
 	agent_send: {
-		description: "Send a message to another agent — a sub-agent or your parent.",
-		snippet: "Send a message to a sub-agent or your parent",
-		guidelines: [
-			"Send follow-up instructions to a persistent agent with agent_send — its context is intact and it wakes to handle the message.",
-			"A sub-agent blocked on missing information should agent_send @parent a concise question; the parent replies the same way.",
-		],
+		description: "向直接子代理或父会话发送消息。",
+		snippet: "联系父会话或直接子代理",
+		guidelines: ["用 agent_send 回复子代理或追加任务；空闲常驻代理会沿用原上下文继续工作。"],
 		paramDescriptions: {
-			to:
-				'The agent id from agent_spawn (e.g. "@max" — a spawn result or completion ' +
-				'notification carries it), or "@parent" to message the session that spawned you.',
+			to: "agent_spawn 或完成通知中的代理 ID（如 @max），子代理可用 @parent 联系父会话。",
 		},
 	},
 } as const satisfies Record<string, ToolCopy>;

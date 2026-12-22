@@ -13,7 +13,7 @@ export async function handleMessage(
 	registry: AgentRegistry,
 	msg: AgentMessage,
 	outbound: boolean,
-): Promise<{ ok: boolean; verb?: "delivered" | "queued"; ahead?: number; error?: string }> {
+): Promise<{ ok: boolean; verb?: "delivered" | "queued" | "submitted"; ahead?: number; error?: string }> {
 
 	if (msg.to !== "@parent") {
 		const queuedId = msg.to.startsWith("@") ? msg.to.slice(1) : msg.to;
@@ -21,7 +21,8 @@ export async function handleMessage(
 			return { ok: false, error: notStartedError(queuedId) };
 		}
 	}
-	const d = registry.route(msg);
+	// 入站 @parent 指的就是当前会话；只有主动上行才要求本进程有父代理。
+	const d = !outbound && msg.to === "@parent" ? { kind: "parent" as const, message: msg } : registry.route(msg);
 	switch (d.kind) {
 		case "child": {
 
@@ -57,8 +58,10 @@ export async function handleMessage(
 		case "parent": {
 			if (outbound) {
 
-				shared().ui?.setStatus(MSG_STATUS_KEY, JSON.stringify(d.message));
-				return { ok: true, verb: "delivered" };
+				const ui = shared().ui;
+				if (!ui) return { ok: false, error: "父会话通信通道不可用" };
+				ui.setStatus(MSG_STATUS_KEY, JSON.stringify(d.message));
+				return { ok: true, verb: "submitted" };
 			}
 
 			pi.sendMessage(
