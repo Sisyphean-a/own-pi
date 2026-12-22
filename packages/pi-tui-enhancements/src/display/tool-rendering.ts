@@ -78,15 +78,27 @@ type ToolExecutionPrototype = {
 };
 
 type Renderable = { render(width: number): string[] };
+type ChildLinesEntry =
+  | { kind: "lines"; lines: readonly string[] }
+  | { kind: "nested"; childLines: ChildLinesLike };
+type ChildLinesLike = {
+  width: number;
+  children: Renderable[];
+  entries: ChildLinesEntry[];
+  height: number;
+  joinLines(): readonly string[];
+};
 type ContainerMouseChild = { component: Renderable; height: number };
+type LegacyChildLines = { width: number; children: Renderable[]; parts: readonly (readonly string[])[]; lines: readonly string[] };
 type ContainerLike = {
   children: Renderable[];
   mouseLayout?: { width: number; children: ContainerMouseChild[] };
-  childLines?: { width: number; children: Renderable[]; parts: readonly (readonly string[])[]; lines: readonly string[] };
+  childLines?: LegacyChildLines | ChildLinesLike;
 };
 type ContainerPrototype = {
   render(this: ContainerLike, width: number): string[];
 };
+type RenderChildLines = (this: ContainerLike, width: number) => ChildLinesLike;
 type RenderAwareToolComponent = ToolComponent & {
   [TOOL_PREVIOUS]?: ToolComponent;
 };
@@ -123,7 +135,10 @@ type ToolRendererPatch = {
   originalRender: ToolExecutionPrototype["render"];
   originalHandleMouse: ToolExecutionPrototype["handleMouse"];
 };
-type ContainerPatch = { originalRender: ContainerPrototype["render"] };
+type ContainerPatch =
+  | { kind: "render"; originalRender: ContainerPrototype["render"] }
+  | { kind: "childLines"; symbol: symbol; originalRenderChildLines: RenderChildLines };
+type LegacyContainerPatch = { originalRender?: ContainerPrototype["render"] };
 
 // Rule: 折叠调用行只能占一行，超出宽度时截断命令本体并保留默认后缀，
 // 让命令规模与输出规模在窄终端里也能看见。
@@ -612,6 +627,26 @@ function dispatchPaintedMouseEvent(component: Renderable, event: PaintedMouseEve
   };
 }
 
+function childLinesEntryHeight(entry: ChildLinesEntry | undefined): number {
+  if (!entry) return 0;
+  return entry.kind === "lines" ? entry.lines.length : entry.childLines.height;
+}
+
+function isChildLines(value: ContainerLike["childLines"]): value is ChildLinesLike {
+  return Boolean(value && "entries" in value && Array.isArray((value as ChildLinesLike).entries));
+}
+
+function toolChildLayout(component: ToolComponent, width: number): ContainerMouseChild[] | undefined {
+  const container = component as unknown as ContainerLike;
+  if (container.mouseLayout?.width === width) return container.mouseLayout.children;
+  const childLines = container.childLines;
+  if (!isChildLines(childLines) || childLines.width !== width) return undefined;
+  return childLines.children.map((child, index) => ({
+    component: child,
+    height: childLinesEntryHeight(childLines.entries[index]),
+  }));
+}
+
 /**
  * 把紧凑后保留的原始行下标还原为紧凑前帧里各子组件的行坐标。
  *
@@ -623,17 +658,59 @@ function buildToolMouseMap(
   frameLineCount: number,
   sourceIndexes: number[],
 ): ToolMouseMap | undefined {
-  const layout = (component as unknown as ContainerLike).mouseLayout;
-  if (!layout || layout.width !== width) return undefined;
+  const layout = toolChildLayout(component, width);
+  if (!layout) return undefined;
 
   const targets: (PaintedRowTarget | undefined)[] = [];
-  for (const child of layout.children) {
+  for (const child of layout) {
     for (let line = 0; line < child.height; line++) {
       targets.push({ component: child.component, y: line, frameHeight: child.height });
     }
   }
   if (targets.length !== frameLineCount) return undefined;
   return { width, rows: sourceIndexes.map((index) => targets[index]) };
+}
+
+function trimTrailingBlankEntries(
+  entries: ChildLinesEntry[],
+  mouseChildren: ContainerMouseChild[],
+): boolean {
+  let changed = false;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]!;
+    if (entry.kind === "nested") {
+      if (entry.childLines.height > 0) break;
+      continue;
+    }
+    let end = entry.lines.length;
+    while (end > 0 && stripControlSequences(entry.lines[end - 1] ?? "").trim().length === 0) end--;
+    if (end < entry.lines.length) {
+      const delta = entry.lines.length - end;
+      entries[index] = { kind: "lines", lines: entry.lines.slice(0, end) };
+      const mouseChild = mouseChildren[index];
+      if (mouseChild) mouseChild.height -= delta;
+      changed = true;
+    }
+    if (end > 0) break;
+  }
+  return changed;
+}
+
+function createChildLines(raw: ChildLinesLike, width: number, entries: ChildLinesEntry[]): ChildLinesLike {
+  const Ctor = (raw as unknown as {
+    constructor: new (width: number, children: Renderable[], entries: ChildLinesEntry[]) => ChildLinesLike;
+  }).constructor;
+  return new Ctor(width, raw.children, entries);
+}
+
+function restoreLegacyContainerPatch(prototype: Patched<ContainerPrototype>): void {
+  for (const key of [CONTAINER_PATCH, LEGACY_CONTAINER_PATCH]) {
+    const patch = prototype[key] as LegacyContainerPatch | undefined;
+    if (patch && typeof patch.originalRender === "function") {
+      prototype.render = patch.originalRender;
+    }
+    delete prototype[key];
+  }
 }
 
 /**
@@ -643,10 +720,58 @@ function buildToolMouseMap(
 export function installContainerParentTracking(): void {
   const prototype = Container.prototype as unknown as Patched<ContainerPrototype>;
   const currentPatch = prototype[CONTAINER_PATCH] as ContainerPatch | undefined;
-  if (currentPatch) return;
+  if (currentPatch && "kind" in currentPatch) return;
+  if (currentPatch || prototype[LEGACY_CONTAINER_PATCH]) restoreLegacyContainerPatch(prototype);
 
-  const legacyPatch = prototype[LEGACY_CONTAINER_PATCH] as ContainerPatch | undefined;
-  const originalRender = legacyPatch?.originalRender ?? prototype.render;
+  const renderChildLinesSymbol = Object.getOwnPropertySymbols(Container.prototype).find(
+    (symbol) => symbol.description === "renderChildLines" &&
+      typeof prototype[symbol] === "function",
+  );
+  if (renderChildLinesSymbol) {
+    const originalRenderChildLines = prototype[renderChildLinesSymbol] as RenderChildLines;
+    prototype[renderChildLinesSymbol] = function renderChildLinesWithToolGroups(
+      this: ContainerLike,
+      width: number,
+    ): ChildLinesLike {
+      const raw = originalRenderChildLines.call(this, width);
+      if (!this.children.some((child) => child instanceof ToolExecutionComponent)) return raw;
+
+      const entries: ChildLinesEntry[] = [];
+      const mouseChildren: ContainerMouseChild[] = [];
+      let previousVisibleTool: ToolComponent | undefined;
+      let changed = false;
+      for (let index = 0; index < raw.entries.length; index++) {
+        const entry = raw.entries[index]!;
+        const child = raw.children[index]!;
+        const tool = child instanceof ToolExecutionComponent ? child as unknown as ToolComponent : undefined;
+        const joinsPrevious = Boolean(
+          tool && previousVisibleTool && canJoinToolGroup(tool) && canJoinToolGroup(previousVisibleTool),
+        );
+        if (tool) {
+          (tool as RenderAwareToolComponent)[TOOL_PREVIOUS] = joinsPrevious ? previousVisibleTool : undefined;
+        }
+        const height = childLinesEntryHeight(entry);
+        if (joinsPrevious && height > 0 && trimTrailingBlankEntries(entries, mouseChildren)) {
+          changed = true;
+        }
+        entries.push(entry);
+        mouseChildren.push({ component: child, height });
+        if (height > 0) previousVisibleTool = tool;
+      }
+      if (!changed) return raw;
+      const grouped = createChildLines(raw, width, entries);
+      this.childLines = grouped;
+      return grouped;
+    };
+    prototype[CONTAINER_PATCH] = {
+      kind: "childLines",
+      symbol: renderChildLinesSymbol,
+      originalRenderChildLines,
+    } satisfies ContainerPatch;
+    return;
+  }
+
+  const originalRender = prototype.render;
   prototype.render = function renderWithToolGroups(this: ContainerLike, width: number): string[] {
     const lines: string[] = [];
     const mouseChildren: ContainerMouseChild[] = [];
@@ -684,7 +809,7 @@ export function installContainerParentTracking(): void {
     }
 
     this.mouseLayout = { width, children: mouseChildren };
-    // Pi 1.6 使用 childLines 计算命中高度，必须与合并后的绘制行一致。
+    // Pi 1.10 及更早版本的 childLines 命中布局。
     this.childLines = {
       width,
       children: mouseChildren.map((child) => child.component),
@@ -693,7 +818,7 @@ export function installContainerParentTracking(): void {
     };
     return lines;
   };
-  prototype[CONTAINER_PATCH] = { originalRender } satisfies ContainerPatch;
+  prototype[CONTAINER_PATCH] = { kind: "render", originalRender } satisfies ContainerPatch;
 }
 
 export function installToolRenderers(): void {

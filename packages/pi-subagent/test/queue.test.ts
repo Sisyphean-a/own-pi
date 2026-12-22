@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentCompletion } from "../src/agent-process.ts";
@@ -10,6 +12,8 @@ import { AgentWidget } from "../src/widget.ts";
 
 process.env.PI_SUBAGENT_DEPTH = "0";
 delete process.env.PI_SUBAGENT_AGENT_ID;
+// 隔离本机全局 pi-subagent 配置，避免默认模型影响队列路径测试。
+process.env.PI_CODING_AGENT_DIR = join(tmpdir(), `pi-subagent-test-agent-${process.pid}`);
 const { default: extension, pumpQueue, startSpawn } = (await import("../src/index.ts")) as typeof import("../src/index.ts");
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; details?: unknown; isError?: boolean };

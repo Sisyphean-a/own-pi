@@ -4,7 +4,7 @@
 
 ## 编译与验证基线
 
-- 当前基线是 Pi `1.10.0`。对 Pi 核心包（`@earendil-works/pi-coding-agent`、`@earendil-works/pi-ai`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-tui`）只声明 `*` peer dependency，不打包、不在运行时固定版本；开发依赖固定到当前基线，用于类型检查与测试。
+- 当前基线是 Pi `1.11.0`。对 Pi 核心包（`@earendil-works/pi-coding-agent`、`@earendil-works/pi-ai`、`@earendil-works/pi-agent-core`、`@earendil-works/pi-tui`）只声明 `*` peer dependency，不打包、不在运行时固定版本；开发依赖固定到当前基线，用于类型检查与测试。
 - `pi-observational-memory`、`pi-optimization`、`pi-token-stats`、`pi-tui-enhancements`、`pi-subagent` 提供 `npm run typecheck`（`tsc --noEmit`）与 `npm run check`（类型检查加测试）；提升 Pi 基线时必须先让两者通过。`pi-lsp-feedback` 是纯 JavaScript 包，没有类型检查入口。
 
 ## 内部 agent loop 上下文
@@ -25,6 +25,7 @@
 ## 类型边界
 
 - Pi 1.6 的组件 `render()` 返回只读数组；不能原地修改缓存的渲染结果，需要修改时先复制。
+- Pi 1.11 起 `Container` 的鼠标命中布局是 `ChildLines`（`width`、`children`、`entries`、`height`），由私有 symbol 方法 `[RENDER_CHILD_LINES]` 维护；旧版 `childLines`（`parts`/`lines`）结构已不存在。需要合并工具行的补丁必须保留有效 `entries` 并返回 `ChildLines` 兼容对象，不能再覆盖 `Container.render` 写入旧结构；读取子组件高度也只能从 `ChildLines.entries` 或 `mouseLayout` 获取。
 - fullscreen TUI 的滚轮行数通过 `TuiAltScreen.setWheelScrollLines()` 设置（参数为行数或 `"auto"`），不再依赖公开的 `wheelScrollLines` 实例字段；`pi-optimization` 的滚轮补丁必须走该 seam。
 
 - TypeBox 的 `Type`、`Static`、`TSchema` 从 `typebox` 导入；Pi 1.5 的 `pi-ai` 不再原生导出它们，扩展加载器的兼容导出不适用于原生 Node 测试或独立类型检查。

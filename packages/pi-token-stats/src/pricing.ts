@@ -1,6 +1,6 @@
 export type Rates = { input: number; output: number; cacheRead: number | null; cacheWrite: number | null; cacheWrite1h: number | null };
 export type Price = { version: string; currency: "USD"; source: string; basis: string; rates: Rates };
-export const PRICE_VERSION = "2026-12-11.standard.v1";
+export const PRICE_VERSION = "2026-12-21.standard.v1";
 const OPENAI = "https://developers.openai.com/api/docs/pricing/";
 const CLAUDE = "https://platform.claude.com/docs/en/about-claude/pricing";
 const DEEPSEEK = "https://api-docs.deepseek.com/quick_start/pricing";
@@ -34,11 +34,11 @@ for (const [model, input, cache, output] of [
 for (const [model, input, cache, output] of [
   ["claude-fable-5-1", 10, .25, 50], ["claude-mythos-5-1", 10, .25, 50],
   ["claude-fable-5", 10, 1, 50], ["claude-mythos-5", 10, 1, 50],
-  ["claude-opus-5-5", 4, .2, 20], ["claude-opus-5", 5, .5, 25],
+  ["claude-opus-5-6", 4, .2, 20], ["claude-opus-5-5", 4, .2, 20], ["claude-opus-5", 5, .5, 25],
   ["claude-opus-4-8", 5, .5, 25], ["claude-opus-4-7", 5, .5, 25],
   ["claude-opus-4-6", 5, .5, 25], ["claude-opus-4-5", 5, .5, 25],
   ["claude-opus-4-1", 15, 1.5, 75], ["claude-opus-4", 15, 1.5, 75],
-  ["claude-sonnet-5-5", 2, .1, 10], ["claude-sonnet-5", 2, .2, 10],
+  ["claude-sonnet-5-6", 2, .1, 10], ["claude-sonnet-5-5", 2, .1, 10], ["claude-sonnet-5", 2, .2, 10],
   ["claude-sonnet-4-6", 3, .3, 15], ["claude-sonnet-4-5", 3, .3, 15], ["claude-sonnet-4", 3, .3, 15],
   ["claude-haiku-5-5", .1, .01, .5], ["claude-haiku-4-5", 1, .1, 5], ["claude-haiku-3-5", .8, .08, 4],
 ] as const) table.set(model, { source: CLAUDE, rates: rates(input, cache, output, input * 1.25, input * 2), ...(model === "claude-haiku-5-5" ? { threshold: 100_000, long: rates(.5, .05, 2.5, .625, 1) } : {}) });
