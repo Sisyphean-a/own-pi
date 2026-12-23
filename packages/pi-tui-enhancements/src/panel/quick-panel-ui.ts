@@ -1,15 +1,17 @@
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import {
-  Container,
   Input,
   Key,
+  type KeybindingsManager,
   matchesKey,
   type SelectItem,
   SelectList,
   type SelectListTheme,
+  stripTerminalSequences,
   Text,
   truncateToWidth,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
   visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { Combo } from "./combos.ts";
@@ -54,10 +56,8 @@ function modelKey(model: Model<Api>): string {
 }
 
 export class QuickPanel {
-  private readonly container = new Container();
   private readonly tabs = new Text("", 1, 0);
   private readonly filterInput = new Input();
-  private readonly listContainer = new Container();
   private readonly help = new Text("", 1, 0);
   private readonly items: PickerItems;
   private readonly skillsByName: Map<string, Skill>;
@@ -77,6 +77,13 @@ export class QuickPanel {
   private tab: PickerTab = "skills";
   private isFocused = false;
   private providerUsage: string | undefined;
+  private mouseLayout?: {
+    inset: number;
+    tabRows: string[];
+    listTop: number;
+    listHeight: number;
+    list: SelectList;
+  };
 
   constructor(
     skills: Skill[],
@@ -149,12 +156,6 @@ export class QuickPanel {
     };
     this.selectList = this.createSelectList(this.items.skills);
     this.filterInput.onSubmit = () => this.selectCurrent();
-
-    this.container.addChild(this.tabs);
-    this.container.addChild(this.filterInput);
-    this.listContainer.addChild(this.selectList);
-    this.container.addChild(this.listContainer);
-    this.container.addChild(this.help);
     this.updateTabDisplay();
   }
 
@@ -174,29 +175,69 @@ export class QuickPanel {
   setUsage(value: string | undefined): void {
     if (this.providerUsage === value) return;
     this.providerUsage = value;
-    this.container.invalidate();
     this.tui.requestRender();
   }
 
   render(width: number): string[] {
-    const innerWidth = width - 2;
-    // Text reserves one cell on each side; align the two footer groups within
-    // its actual content width so the usage block cannot wrap at minWidth.
-    this.help.setText(this.renderHelp(Math.max(1, innerWidth - 2)));
-    if (width < 4) return [...this.container.render(width)];
+    const inset = width < 4 ? 0 : 1;
+    const innerWidth = width - 2 * inset;
+    // 页脚文本的左右留白各占一格，用量和快捷键按剩余宽度排在同一行。
+    this.help.setText(this.renderHelp(Math.max(1, width - 4)));
+    const tabRows = this.tabs.render(innerWidth);
+    const filterRows = this.filterInput.render(innerWidth);
+    const listRows = this.selectList.render(innerWidth);
+    this.mouseLayout = {
+      inset,
+      tabRows: tabRows.map(stripTerminalSequences),
+      listTop: inset + tabRows.length + filterRows.length,
+      listHeight: listRows.length,
+      list: this.selectList,
+    };
+    const content = [...tabRows, ...filterRows, ...listRows, ...this.help.render(innerWidth)];
+    if (!inset) return content;
 
-    const content = this.container.render(innerWidth).map((line) =>
-      frameRow(line, innerWidth, this.theme, FRAME_WIDTH_UTILS, FRAME_COLOR));
     return [
       frameTop(innerWidth, this.theme, FRAME_COLOR),
-      ...content,
+      ...content.map((line) => frameRow(line, innerWidth, this.theme, FRAME_WIDTH_UTILS, FRAME_COLOR)),
       frameBottom(innerWidth, this.theme, FRAME_COLOR),
     ];
   }
 
   invalidate(): void {
     this.updateTabDisplay();
-    this.container.invalidate();
+    this.tabs.invalidate();
+    this.filterInput.invalidate();
+    this.selectList.invalidate();
+    this.help.invalidate();
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const layout = this.mouseLayout;
+    if (!layout || event.button !== "left" || (event.type !== "press" && event.type !== "click")) return;
+
+    const x = event.x - layout.inset;
+    const width = event.width - 2 * layout.inset;
+    if (x < 0 || x >= width || event.y < layout.inset || event.y >= event.height) return;
+
+    const tabRow = layout.tabRows[event.y - layout.inset];
+    if (tabRow !== undefined) {
+      const tab = pickerTabs.find((candidate) => {
+        const label = tabLabels[candidate];
+        const index = tabRow.indexOf(label);
+        if (index < 0) return false;
+        const start = visibleWidth(tabRow.slice(0, index));
+        return x >= start && x < start + visibleWidth(label);
+      });
+      if (!tab) return;
+      if (event.type === "click") this.setTab(tab);
+      return { handled: true, render: false };
+    }
+
+    const y = event.y - layout.listTop;
+    if (layout.list !== this.selectList || y < 0 || y >= layout.listHeight) return;
+    if (event.type === "press") return { handled: true, render: false };
+    // 列表只负责高亮，面板通过键盘单独确认，防止误点触发切换。
+    return this.selectList.handleMouse({ ...event, x, y, width, height: layout.listHeight });
   }
 
   handleInput(data: string): void {
@@ -318,10 +359,7 @@ export class QuickPanel {
   }
 
   private filterItems(): void {
-    const items = this.filteredItems();
-    this.listContainer.removeChild(this.selectList);
-    this.selectList = this.createSelectList(items);
-    this.listContainer.addChild(this.selectList);
+    this.selectList = this.createSelectList(this.filteredItems());
   }
 
   private completeFilter(): void {
@@ -354,8 +392,6 @@ export class QuickPanel {
       if (currentIndex !== -1) list.setSelectedIndex(currentIndex);
     }
 
-    list.onSelect = (item) => this.selectItem(item);
-    list.onCancel = this.onCancel;
     return list;
   }
 
@@ -384,6 +420,6 @@ export class QuickPanel {
 
   private selectCurrent(): void {
     const selected = this.selectList.getSelectedItem();
-    if (selected) this.selectList.onSelect?.(selected);
+    if (selected) this.selectItem(selected);
   }
 }

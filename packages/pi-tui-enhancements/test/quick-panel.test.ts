@@ -3,8 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { KeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { KeybindingsManager, stripTerminalSequences, TUI_KEYBINDINGS, visibleWidth } from "@earendil-works/pi-tui";
 import { showQuickPanel } from "../src/panel/quick-panel.ts";
+import { QuickPanel } from "../src/panel/quick-panel-ui.ts";
+import type { PickerResult } from "../src/panel/types.ts";
 import { loadCombos } from "../src/panel/combos.ts";
 
 const right = "\x1b[C", left = "\x1b[D", save = "\x13";
@@ -60,6 +62,32 @@ function fixture(t: test.TestContext) {
   }
   return { ctx, run, pi, errors };
 }
+
+test("点击换行后的页签和列表行，只有 Enter 确认思考等级", () => {
+  const selected: PickerResult[] = [];
+  const panel = new QuickPanel([], [], undefined, "off", ["off", "high"], [], {
+    bold: (text) => `\x1b[1m${text}\x1b[22m`,
+    fg: (_color, text) => `\x1b[36m${text}\x1b[39m`,
+  }, bindings, { requestRender() {} }, (result) => selected.push(result), () => assert.fail("面板意外关闭"));
+  const width = 22;
+  const click = (label: string, offset: number) => {
+    const lines = panel.render(width).map(stripTerminalSequences);
+    const y = lines.findIndex((line) => line.includes(label));
+    const line = lines[y];
+    assert.ok(line, `应显示 ${label}`);
+    const x = visibleWidth(line.slice(0, line.indexOf(label))) + offset;
+    const coordinates = { x, y, screenX: x, screenY: y, width, height: lines.length };
+    for (const type of ["press", "click"] as const) {
+      assert.ok(panel.handleMouse({ type, button: "left", shift: false, alt: false, ctrl: false, ...coordinates })?.handled);
+    }
+  };
+
+  click("思考", 1);
+  click("high", 0);
+  assert.deepEqual(selected, []);
+  panel.handleInput("\r");
+  assert.deepEqual(selected, [{ type: "thinking", level: "high", saveDefault: false }]);
+});
 
 test("Enter 和切换失败不写默认值，保存模型和思考等级互不覆盖", async t => {
   const { ctx, run, pi, errors } = fixture(t);
