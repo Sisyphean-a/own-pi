@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { registerCompactionHook } from "../src/hooks/compaction-hook.js";
+import type { Runtime } from "../src/runtime.js";
 import {
 	compactionEntry,
 	memoryDetails,
@@ -30,7 +31,8 @@ function setup(args: { entries: TestEntry[]; observationsPoolMaxTokens?: number;
 			showWorkerNotifications: args.showWorkerNotifications ?? true,
 		},
 		compactHookInFlight: args.compactHookInFlight ?? false,
-		observerPromise: new Promise(() => {}),
+		sessionEpoch: 0,
+		activeObservation: undefined as Runtime["activeObservation"],
 		resolveModel: vi.fn(() => {
 			throw new Error("resolveModel must not be called");
 		}),
@@ -44,10 +46,11 @@ function setup(args: { entries: TestEntry[]; observationsPoolMaxTokens?: number;
 		ui: { notify: vi.fn() },
 		sessionManager: { getBranch: vi.fn(() => args.entries) },
 	};
-	const run = (firstKeptEntryId = args.entries.at(-1)?.id ?? "missing") => handler!({
+	const run = (firstKeptEntryId = args.entries.at(-1)?.id ?? "missing", options: { reason?: string; signal?: AbortSignal; customInstructions?: string } = {}) => handler!({
 		preparation: { firstKeptEntryId, tokensBefore: 123 },
 		branchEntries: args.entries,
-		signal: undefined,
+		signal: new AbortController().signal,
+		...options,
 	}, ctx);
 	return { pi, runtime, ctx, run };
 }
@@ -153,17 +156,56 @@ describe("V3 compaction hook", () => {
 		expect(result).toBeUndefined();
 	});
 
-	it("does not wait for worker promises or call model resolution", async () => {
-		const entries = [textCustomMessage("raw-1", "aaaa")];
-		const { run, runtime } = setup({ entries });
+	it.each([
+		{ reason: "manual", sourceEntryId: "raw-1" },
+		{ reason: "overflow", sourceEntryId: "raw-1" },
+		{ reason: "threshold", sourceEntryId: "raw-2" },
+		{ reason: "threshold", sourceEntryId: "raw-1", sourceOffset: 10 },
+		{ reason: "threshold", sourceEntryId: "raw-1", branchLeafId: "other-branch" },
+		{ reason: "threshold", sourceEntryId: "raw-1", customInstructions: "保留错误信息" },
+	])("压缩无需等待观察时直接交回 Pi：%j", async ({ sourceEntryId, sourceOffset = 0, branchLeafId = "raw-2", ...options }) => {
+		const entries = [textCustomMessage("raw-1", "旧事实"), textCustomMessage("raw-2", "保留内容")];
+		const { run, runtime, ctx } = setup({ entries });
+		runtime.activeObservation = { branchLeafId, sourceEntryId, sourceOffset, committed: new Promise(() => {}) };
 
-		const result = await Promise.race([
-			run("raw-1"),
-			new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), 50)),
-		]);
-
-		expect(result).toBeUndefined();
+		await expect(run("raw-2", options)).resolves.toBeUndefined();
+		expect(ctx.sessionManager.getBranch).not.toHaveBeenCalled();
 		expect(runtime.resolveModel).not.toHaveBeenCalled();
+	});
+
+	it("等待超过两秒时交回 Pi，并允许后台观察继续", async () => {
+		const entries = [textCustomMessage("raw-1", "旧事实"), textCustomMessage("raw-2", "保留内容")];
+		const { run, runtime } = setup({ entries });
+		const observer = new AbortController();
+		runtime.activeObservation = { branchLeafId: "raw-2", sourceEntryId: "raw-1", sourceOffset: 0, committed: new Promise(() => {}), signal: observer.signal };
+		const started = performance.now();
+		await expect(run("raw-2", { reason: "threshold" })).resolves.toBeUndefined();
+
+		expect(performance.now() - started).toBeGreaterThanOrEqual(1_950);
+		expect(observer.signal.aborted).toBe(false);
+	}, 3_000);
+
+	it("等待后分支已变更时取消压缩，即使新分支有相同切点", async () => {
+		const prefix = [textCustomMessage("raw-1", "旧事实"), textCustomMessage("raw-2", "保留内容")];
+		const { run, runtime, ctx } = setup({ entries: [...prefix, textCustomMessage("old-leaf", "旧分支")] });
+		runtime.activeObservation = { branchLeafId: "old-leaf", sourceEntryId: "raw-1", sourceOffset: 0, committed: Promise.resolve(true) };
+		ctx.sessionManager.getBranch.mockReturnValue([...prefix, textCustomMessage("new-leaf", "新分支")]);
+
+		await expect(run("raw-2", { reason: "threshold" })).resolves.toEqual({ cancel: true });
+	});
+
+	it("等待时取消压缩，立即结束且不读取会话", async () => {
+		const entries = [textCustomMessage("raw-1", "旧事实"), textCustomMessage("raw-2", "保留内容")];
+		const { run, runtime, ctx } = setup({ entries });
+		runtime.activeObservation = { branchLeafId: "raw-2", sourceEntryId: "raw-1", sourceOffset: 0, committed: new Promise(() => {}) };
+		const controller = new AbortController();
+
+		const compaction = run("raw-2", { reason: "threshold", signal: controller.signal });
+		controller.abort();
+
+		await expect(compaction).resolves.toEqual({ cancel: true });
+		expect(ctx.sessionManager.getBranch).not.toHaveBeenCalled();
+		expect(runtime.compactHookInFlight).toBe(false);
 	});
 
 	it("cancels duplicate in-flight compaction and notifies the UI", async () => {

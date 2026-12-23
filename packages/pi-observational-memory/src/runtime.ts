@@ -118,6 +118,13 @@ export class Runtime {
 	consolidationPromise: Promise<void> | null = null;
 	private consolidationController?: AbortController;
 	consolidationPhase: ConsolidationPhase | undefined;
+	activeObservation?: {
+		branchLeafId: string;
+		sourceEntryId: string;
+		sourceOffset: number;
+		committed: Promise<boolean>;
+		signal?: AbortSignal;
+	};
 	compactInFlight = false;
 	compactHookInFlight = false;
 	/**
@@ -341,6 +348,7 @@ export class Runtime {
 		this.consolidationController = undefined;
 		this.consolidationInFlight = false;
 		this.consolidationPhase = undefined;
+		this.activeObservation = undefined;
 		this.consolidationPromise = null;
 	}
 

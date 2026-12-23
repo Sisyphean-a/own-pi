@@ -305,26 +305,40 @@ async function runObserverStage(
 	if (!chunk.text || !chunk.sourceEntryIds.length) throw new Error("观察器输入预算不足，无法读取下一个源片段");
 	if (shouldNotifyWorker(runtime, ctx)) ctx.ui?.notify(`观察式记忆：观察器正在处理约 ${chunk.estimatedTokens.toLocaleString()} token 的分块`, "info");
 	debugLog("observer.start", { sourceEntryIds: chunk.sourceEntryIds, startSourceOffset: cursor.startOffset, chunkTokens: chunk.estimatedTokens });
-	const result = await runObserver({
+	const committed = runObserver({
 		onUsage: (message) => { try { publishUsage(pi.events, message, createUsageAppender(pi), { kind: "observational-memory", note: "observer" }); } catch (error) { recordDiagnosticError("usage.publish_error", error); } },
 		model: resolved.model as any, apiKey: resolved.apiKey, headers: resolved.headers, env: resolved.env,
 		priorReflections, priorObservations, chunk: chunk.text, allowedSourceEntryIds: chunk.sourceEntryIds,
 		sourceOffset: cursor.startOffset, thinkingLevel: runtime.config.model?.thinking ?? "low", signal: ctx.signal,
+	}).then((result) => {
+		if (!result?.complete) throw new Error("观察器缺少完成回执，处理进度保持不变");
+		const coversUpToId = chunk.sourceEntryIds.at(-1)!;
+		const data = buildObservationsRecordedData(result.observations, coversUpToId, {
+			processedSourceEntryIds: chunk.sourceEntryIds,
+			...(cursor.startOffset > 0 ? { startSourceOffset: cursor.startOffset } : {}),
+			...(chunk.nextSourceOffset !== undefined ? { nextSourceOffset: chunk.nextSourceOffset } : {}),
+		});
+		if (!data) throw new Error("观察器处理记录非法");
+		if (!sessionActive(runtime, ctx)) return false;
+		pi.appendEntry(OM_OBSERVATIONS_RECORDED, data);
+		runtime.lastObserverError = undefined;
+		debugLog("observer.appended", { count: result.observations.length, coversUpToId, nextSourceOffset: chunk.nextSourceOffset });
+		if (shouldNotifyWorker(runtime, ctx)) ctx.ui?.notify(`观察式记忆：已审阅源片段，记录 ${result.observations.length} 条观察`, "info");
+		return true;
 	});
-	if (!result?.complete) throw new Error("观察器缺少完成回执，处理进度保持不变");
-	const coversUpToId = chunk.sourceEntryIds.at(-1)!;
-	const data = buildObservationsRecordedData(result.observations, coversUpToId, {
-		processedSourceEntryIds: chunk.sourceEntryIds,
-		...(cursor.startOffset > 0 ? { startSourceOffset: cursor.startOffset } : {}),
-		...(chunk.nextSourceOffset !== undefined ? { nextSourceOffset: chunk.nextSourceOffset } : {}),
-	});
-	if (!data) throw new Error("观察器处理记录非法");
-	if (!sessionActive(runtime, ctx)) return "abort";
-	pi.appendEntry(OM_OBSERVATIONS_RECORDED, data);
-	runtime.lastObserverError = undefined;
-	debugLog("observer.appended", { count: result.observations.length, coversUpToId, nextSourceOffset: chunk.nextSourceOffset });
-	if (shouldNotifyWorker(runtime, ctx)) ctx.ui?.notify(`观察式记忆：已审阅源片段，记录 ${result.observations.length} 条观察`, "info");
-	return "continue";
+	const observation = {
+		branchLeafId: entries.at(-1)!.id,
+		sourceEntryId: chunk.sourceEntryIds[0],
+		sourceOffset: cursor.startOffset,
+		signal: ctx.signal,
+		committed,
+	};
+	runtime.activeObservation = observation;
+	try {
+		return (await observation.committed) ? "continue" : "abort";
+	} finally {
+		if (runtime.activeObservation === observation) runtime.activeObservation = undefined;
+	}
 }
 
 async function runReflectorStage(

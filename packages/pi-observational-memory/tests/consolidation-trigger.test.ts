@@ -14,6 +14,7 @@ vi.mock("../src/agents/reflector/agent.js", () => ({ runReflector: mockAgents.ru
 vi.mock("../src/agents/dropper/agent.js", () => ({ runDropper: mockAgents.runDropper }));
 
 import { ObserverStreamError } from "../src/agents/observer/agent.js";
+import { registerCompactionHook } from "../src/hooks/compaction-hook.js";
 import { registerConsolidationTrigger } from "../src/hooks/consolidation-trigger.js";
 import { Runtime } from "../src/runtime.js";
 import { JournalTokenProgress } from "../src/session-ledger/token-progress.js";
@@ -59,11 +60,11 @@ function setup(args: {
 }) {
 	let entries = [...args.entries];
 	let sessionId = args.sessionId ?? "session-1";
-	const handlers: Record<string, ((event: unknown, ctx: any) => void) | undefined> = {};
+	const handlers: Record<string, ((event: unknown, ctx: any) => unknown) | undefined> = {};
 	let retryHandler: any;
 	const pi = {
 		registerCommand: vi.fn((_name, options) => { retryHandler = options.handler; }),
-		on: vi.fn((eventName: string, cb: (event: unknown, ctx: any) => void) => {
+		on: vi.fn((eventName: string, cb: (event: unknown, ctx: any) => unknown) => {
 			handlers[eventName] = cb;
 		}),
 		appendEntry: vi.fn((customType: string, data: unknown) => {
@@ -114,6 +115,7 @@ function setup(args: {
 	runtime.maintenanceDue = Runtime.prototype.maintenanceDue.bind(runtime);
 	runtime.finishMaintenance = Runtime.prototype.finishMaintenance.bind(runtime);
 	registerConsolidationTrigger(pi as any, runtime as any);
+	registerCompactionHook(pi as any, runtime as any);
 	if (!handlers.agent_start) throw new Error("agent_start consolidation handler not registered");
 	if (!handlers.turn_end) throw new Error("turn_end consolidation handler not registered");
 	const ctx = {
@@ -136,6 +138,12 @@ function setup(args: {
 		fireAgentStart: () => handlers.agent_start!(undefined, ctx),
 		fireTurnEnd: () => handlers.turn_end!(undefined, ctx),
 		runLaunchedWork: async () => launchedWork?.(),
+		compact: async (firstKeptEntryId: string) => handlers.session_before_compact!({
+			preparation: { firstKeptEntryId, tokensBefore: 123 },
+			branchEntries: entries,
+			reason: "threshold",
+			signal: new AbortController().signal,
+		}, ctx),
 		retry: async () => {
 			const previous = launchedWork;
 			await retryHandler("", { ...ctx, isIdle: () => true });
@@ -150,6 +158,37 @@ function setup(args: {
 		getEntries: () => entries,
 	};
 }
+
+it.each(["covered", "partial", "failed"] as const)("自动压缩等待当前观察批次，按落盘覆盖决定接管：%s", async (outcome) => {
+	const fact = observation("aaaaaaaaaaaa", { sourceEntryIds: ["raw-1"] });
+	let complete!: (value: { observations: typeof fact[]; complete: boolean }) => void;
+	mockAgents.runObserver.mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
+	const run = setup({ entries: [textCustomMessage("raw-1", "旧事实"), textCustomMessage("raw-2", "保留内容")] });
+	run.fireTurnEnd();
+	const worker = run.runLaunchedWork();
+	await vi.waitFor(() => expect(mockAgents.runObserver).toHaveBeenCalled());
+	if (outcome === "partial") {
+		run.addEntries(textCustomMessage("raw-3", "尚未审阅"), textCustomMessage("raw-4", "保留的新内容"));
+	}
+	const cut = outcome === "partial" ? "raw-4" : "raw-2";
+	const settled = vi.fn();
+	const compaction = run.compact(cut).then(settled);
+	await Promise.resolve();
+	expect(settled).not.toHaveBeenCalled();
+
+	complete({ observations: [fact], complete: outcome !== "failed" });
+	await compaction;
+	await worker;
+
+	if (outcome === "covered") {
+		expect(settled).toHaveBeenCalledWith({ compaction: expect.objectContaining({
+			firstKeptEntryId: cut, tokensBefore: 123, details: expect.objectContaining({ observations: [fact] }),
+		}) });
+	} else {
+		expect(settled).toHaveBeenCalledWith(undefined);
+	}
+	if (outcome === "failed") expect(run.runtime.lastObserverError).toContain("缺少完成回执");
+});
 
 function memoryWrites(run: ReturnType<typeof setup>) {
 	return run.pi.appendEntry.mock.calls.filter(([type]) => type !== OM_WORKER_ATTEMPTED);
